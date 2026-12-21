@@ -5,6 +5,10 @@ main = "src/index.js"
 compatibility_date = "2025-01-01"
 workers_dev = true
 
+# 施工日誌寫入的 Notion 資料庫（華山司法園區新建工程 → 文件管理 → 施工日誌）；金鑰 NOTION_TOKEN 是機密，不寫在這裡
+[vars]
+NOTION_DB_ID = "43d1dc2654d881348c9cc4dc932848dc"
+
 # 機密（不寫在這裡）：
 # LINE_CHANNEL_ID、LINE_CHANNEL_SECRET、ALLOWED_LINE_USER_ID：由部署流程從 GitHub 的 Actions secrets 寫進 Cloudflare
 # SESSION_KEY（簽登入憑證）、CONTENT_PRIV（解開 content.enc.json 的私鑰）：第一次部署時自動產生，只存在 Cloudflare

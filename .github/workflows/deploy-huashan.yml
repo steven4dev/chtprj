@@ -3,6 +3,7 @@
 #   CLOUDFLARE_API_TOKEN（Cloudflare「Edit Cloudflare Workers」範本建立）、CLOUDFLARE_ACCOUNT_ID
 #   LINE_CHANNEL_ID、LINE_CHANNEL_SECRET（華山戰情室 LINE Login 頻道 Basic settings）
 #   ALLOWED_LINE_USER_ID（唯一能看的 LINE 代號；沒設時登入後畫面會顯示你的代號）
+#   NOTION_TOKEN（Notion 連線金鑰，施工日誌寫入用；沒設時其他功能照常）
 # SESSION_KEY、CONTENT_PRIV（解內容的私鑰）第一次部署時自動產生，只存在 Cloudflare，之後不會再動
 # 內容 huashan-worker/content.enc.json 是用公鑰封存的，repo 公開也看不到內容
 # huashan-worker/ 有更新推上 main 時也會自動部署（secret 沒設齊就跳過）
@@ -34,6 +35,7 @@ jobs:
       LINE_ID: ${{ secrets.LINE_CHANNEL_ID }}
       LINE_SECRET: ${{ secrets.LINE_CHANNEL_SECRET }}
       OWNER_ID: ${{ secrets.ALLOWED_LINE_USER_ID }}
+      NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -64,6 +66,7 @@ jobs:
           printf '%s' "$LINE_ID" | npx wrangler secret put LINE_CHANNEL_ID
           printf '%s' "$LINE_SECRET" | npx wrangler secret put LINE_CHANNEL_SECRET
           if [ -n "$OWNER_ID" ]; then printf '%s' "$OWNER_ID" | npx wrangler secret put ALLOWED_LINE_USER_ID; else echo "ALLOWED_LINE_USER_ID 還沒設：登入後畫面會顯示你的 LINE 代號"; fi
+          if [ -n "$NOTION_TOKEN" ]; then printf '%s' "$NOTION_TOKEN" | npx wrangler secret put NOTION_TOKEN; else echo "NOTION_TOKEN 還沒設：施工日誌暫時不能寫進 Notion"; fi
           have=$(npx wrangler secret list --format json) || { echo "::error::讀不到 Cloudflare 的機密清單，請再跑一次"; exit 1; }
           if echo "$have" | grep -q '"SESSION_KEY"'; then echo "SESSION_KEY 已經有了，不動"; else openssl rand -base64 32 | tr -d '\n' | npx wrangler secret put SESSION_KEY; echo "SESSION_KEY 已自動產生"; fi
           if echo "$have" | grep -q '"CONTENT_PRIV"'; then echo "CONTENT_PRIV 已經有了，不動"; else

@@ -97,6 +97,42 @@ async function stateApi(req, env, isOwner) {
   return stub.fetch('https://vault/state', { method: 'PUT', body: JSON.stringify({ state: b.state, base: b.base, t: Number(b.t) || Date.now() }) });
 }
 
+
+// 施工日誌：網頁填寫 → 由伺服器寫進 Notion「施工日誌」資料庫（只有登入的本人能送）
+const NOTION_V = '2022-06-28';
+const SEL = { wam: ['晴', '陰', '雨', '颱風', '其他'], wpm: ['晴', '陰', '雨', '颱風', '其他'], tech: ['有', '無'], brief: ['有', '無'], newbie: ['有', '無', '無新進勞工'], ppe: ['有', '無'] };
+const TXT = { items: '一 施工項目及數量', mat: '二 材料使用', crew: '三 人員及機具', safety: '五 其他職安衛及行政事項', test: '六 施工取樣試驗', notify: '七 通知協力廠商事項', note: '八 重要事項記錄' };
+const NUM = { elapsed: '累計工期(天)', remain: '剩餘工期(天)', ext: '展延天數', plan: '預定進度%', act: '實際進度%' };
+const SELNAME = { wam: '天氣上午', wpm: '天氣下午', tech: '四 技術士', brief: '勤前教育(含危害告知)', newbie: '新進勞工勞保及教育訓練', ppe: '個人防護具檢查' };
+const rt = (v) => { const out = []; const t = String(v || '').slice(0, 6000); for (let i = 0; i < t.length; i += 1900) out.push({ type: 'text', text: { content: t.slice(i, i + 1900) } }); return out; };
+async function notion(env, path, body) {
+  const r = await fetch('https://api.notion.com/v1/' + path, { method: 'POST', headers: { Authorization: 'Bearer ' + env.NOTION_TOKEN, 'Notion-Version': NOTION_V, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let j = null; try { j = await r.json(); } catch (e) {}
+  return { ok: r.ok, status: r.status, j };
+}
+async function logApi(req, env, isOwner) {
+  const J = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { 'Content-Type': 'application/json; charset=utf-8', ...SEC } });
+  if (!isOwner) return J({ error: 'auth' }, 401);
+  const o = req.headers.get('Origin'); if (o && o !== new URL(req.url).origin) return J({ error: 'origin' }, 403);
+  if (!env.NOTION_TOKEN || !env.NOTION_DB_ID) return J({ error: 'no_notion' }, 503);
+  if (req.method === 'GET') {
+    const r = await notion(env, `databases/${env.NOTION_DB_ID}/query`, { page_size: 7, sorts: [{ property: '日期', direction: 'descending' }] });
+    if (!r.ok) return J({ error: 'notion', status: r.status, code: r.j && r.j.code }, 502);
+    return J({ items: (r.j.results || []).map((x) => ({ d: x.properties['日期'] && x.properties['日期'].date ? x.properties['日期'].date.start : '', url: x.url })) });
+  }
+  if (req.method !== 'POST') return J({ error: 'method' }, 405);
+  const raw = await req.text(); if (raw.length > 64 * 1024) return J({ error: 'too_big' }, 413);
+  let b; try { b = JSON.parse(raw); } catch (e) { return J({ error: 'bad_json' }, 400); }
+  if (!b || !/^\d{4}-\d\d-\d\d$/.test(b.date || '')) return J({ error: 'bad_date' }, 400);
+  const props = { '標題': { title: rt(`${b.date} 施工日誌`) }, '日期': { date: { start: b.date } }, '填報': { select: { name: '戰情室' } } };
+  for (const [k, n] of Object.entries(SELNAME)) if (SEL[k].includes(b[k])) props[n] = { select: { name: b[k] } };
+  for (const [k, n] of Object.entries(TXT)) if (typeof b[k] === 'string' && b[k].trim()) props[n] = { rich_text: rt(b[k].trim()) };
+  for (const [k, n] of Object.entries(NUM)) { const v = Number(b[k]); if (b[k] !== '' && b[k] != null && Number.isFinite(v)) props[n] = { number: v }; }
+  const r = await notion(env, 'pages', { parent: { database_id: env.NOTION_DB_ID }, properties: props });
+  if (!r.ok) return J({ error: 'notion', status: r.status, code: r.j && r.j.code, msg: r.j && r.j.message }, 502);
+  return J({ ok: true, url: r.j.url });
+}
+
 export class Vault {
   constructor(ctx) { this.ctx = ctx; }
   async fetch(req) {
@@ -117,10 +153,11 @@ export default {
     if (p === '/auth/line/start') return start(req, env, url);
     if (p === CB) return callback(req, env, url);
     if (p === '/logout') return redirect('/', ['hss=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax']);
-    if (p === '/health') return new Response(JSON.stringify({ ok: true, line: true, owner: !!allowed(env), content: !!(ENC && ENC.c), key: !!env.CONTENT_PRIV }), { headers: { 'Content-Type': 'application/json', ...SEC } });
+    if (p === '/health') return new Response(JSON.stringify({ ok: true, line: true, owner: !!allowed(env), content: !!(ENC && ENC.c), key: !!env.CONTENT_PRIV, notion: !!(env.NOTION_TOKEN && env.NOTION_DB_ID) }), { headers: { 'Content-Type': 'application/json', ...SEC } });
     const s = await unsign(env.SESSION_KEY, cookie(req, 'hss'));
     const isOwner = !!(s && allowed(env) && s.u === allowed(env));
     if (p === '/api/state') return stateApi(req, env, isOwner);
+    if (p === '/api/log') return logApi(req, env, isOwner);
     if (p !== '/' && p !== '/index.html') return redirect('/');
     if (isOwner) {
       let page = null;
