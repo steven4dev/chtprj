@@ -1,0 +1,10 @@
+# 華山弱電戰情室：Cloudflare Worker，LINE 登入後、而且是指定的那一個 LINE 帳號，才把戰情室頁面給出去
+# 部署：GitHub → Actions →「部署華山戰情室」→ Run workflow（說明見 README.md）
+name = "huashan-war-room"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# 機密（不寫在這裡）：
+# LINE_CHANNEL_ID、LINE_CHANNEL_SECRET、ALLOWED_LINE_USER_ID：由部署流程從 GitHub 的 Actions secrets 寫進 Cloudflare
+# SESSION_KEY（簽登入憑證）、CONTENT_PRIV（解開 content.enc.json 的私鑰）：第一次部署時自動產生，只存在 Cloudflare

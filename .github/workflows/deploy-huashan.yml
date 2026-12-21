@@ -1,0 +1,80 @@
+# 部署華山戰情室（huashan-worker/）：GitHub → Actions →「部署華山戰情室」→ Run workflow
+# 這個 repo 的 Settings → Secrets and variables → Actions 要有：
+#   CLOUDFLARE_API_TOKEN（Cloudflare「Edit Cloudflare Workers」範本建立）、CLOUDFLARE_ACCOUNT_ID
+#   LINE_CHANNEL_ID、LINE_CHANNEL_SECRET（華山戰情室 LINE Login 頻道 Basic settings）
+#   ALLOWED_LINE_USER_ID（唯一能看的 LINE 代號；沒設時登入後畫面會顯示你的代號）
+# SESSION_KEY、CONTENT_PRIV（解內容的私鑰）第一次部署時自動產生，只存在 Cloudflare，之後不會再動
+# 內容 huashan-worker/content.enc.json 是用公鑰封存的，repo 公開也看不到內容
+# huashan-worker/ 有更新推上 main 時也會自動部署（secret 沒設齊就跳過）
+name: 部署華山戰情室
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['huashan-worker/**', '.github/workflows/deploy-huashan.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-huashan
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: huashan-worker
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      LINE_ID: ${{ secrets.LINE_CHANNEL_ID }}
+      LINE_SECRET: ${{ secrets.LINE_CHANNEL_SECRET }}
+      OWNER_ID: ${{ secrets.ALLOWED_LINE_USER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 檢查 secret
+        id: chk
+        run: |
+          miss=""
+          [ -z "$CLOUDFLARE_API_TOKEN" ] && miss="$miss CLOUDFLARE_API_TOKEN"
+          [ -z "$CLOUDFLARE_ACCOUNT_ID" ] && miss="$miss CLOUDFLARE_ACCOUNT_ID"
+          [ -z "$LINE_ID" ] && miss="$miss LINE_CHANNEL_ID"
+          [ -z "$LINE_SECRET" ] && miss="$miss LINE_CHANNEL_SECRET"
+          if [ -n "$miss" ]; then
+            if [ "${{ github.event_name }}" = "push" ]; then echo "::notice::還沒設定：$miss，這次先不部署"; echo "go=no" >> "$GITHUB_OUTPUT"; exit 0; fi
+            echo "::error::還沒設定：$miss"; exit 1
+          fi
+          echo "go=yes" >> "$GITHUB_OUTPUT"
+      - name: 安裝並部署
+        if: steps.chk.outputs.go == 'yes'
+        run: |
+          npm install --no-audit --no-fund
+          npx wrangler deploy 2>&1 | tee /tmp/deploy.log
+          test "${PIPESTATUS[0]}" = 0
+      - name: 寫入機密
+        if: steps.chk.outputs.go == 'yes'
+        run: |
+          printf '%s' "$LINE_ID" | npx wrangler secret put LINE_CHANNEL_ID
+          printf '%s' "$LINE_SECRET" | npx wrangler secret put LINE_CHANNEL_SECRET
+          if [ -n "$OWNER_ID" ]; then printf '%s' "$OWNER_ID" | npx wrangler secret put ALLOWED_LINE_USER_ID; else echo "ALLOWED_LINE_USER_ID 還沒設：登入後畫面會顯示你的 LINE 代號"; fi
+          have=$(npx wrangler secret list --format json) || { echo "::error::讀不到 Cloudflare 的機密清單，請再跑一次"; exit 1; }
+          if echo "$have" | grep -q '"SESSION_KEY"'; then echo "SESSION_KEY 已經有了，不動"; else openssl rand -base64 32 | tr -d '\n' | npx wrangler secret put SESSION_KEY; echo "SESSION_KEY 已自動產生"; fi
+          if echo "$have" | grep -q '"CONTENT_PRIV"'; then echo "CONTENT_PRIV 已經有了，不動"; else
+            node tools/keygen.mjs /tmp/content.pub.json | npx wrangler secret put CONTENT_PRIV
+            echo "CONTENT_PRIV 已自動產生。公鑰（請存成 huashan-worker/content.pub.json）："
+            echo "PUBKEY=$(cat /tmp/content.pub.json)"
+          fi
+      - name: 檢查伺服器
+        if: steps.chk.outputs.go == 'yes'
+        run: |
+          url=$(grep -o 'https://[^ ]*workers\.dev' /tmp/deploy.log | head -1 || true)
+          echo "戰情室網址：${url}"
+          sleep 15
+          if [ -n "$url" ]; then curl -s "$url/health" || true; echo; fi
