@@ -105,8 +105,8 @@ const TXT = { items: '一 施工項目及數量', mat: '二 材料使用', crew:
 const NUM = { elapsed: '累計工期(天)', remain: '剩餘工期(天)', ext: '展延天數', plan: '預定進度%', act: '實際進度%' };
 const SELNAME = { wam: '天氣上午', wpm: '天氣下午', tech: '四 技術士', brief: '勤前教育(含危害告知)', newbie: '新進勞工勞保及教育訓練', ppe: '個人防護具檢查' };
 const rt = (v) => { const out = []; const t = String(v || '').slice(0, 6000); for (let i = 0; i < t.length; i += 1900) out.push({ type: 'text', text: { content: t.slice(i, i + 1900) } }); return out; };
-async function notion(env, path, body) {
-  const r = await fetch('https://api.notion.com/v1/' + path, { method: 'POST', headers: { Authorization: 'Bearer ' + env.NOTION_TOKEN, 'Notion-Version': NOTION_V, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+async function notion(env, path, body, method = 'POST') {
+  const r = await fetch('https://api.notion.com/v1/' + path, { method, headers: { Authorization: 'Bearer ' + env.NOTION_TOKEN, 'Notion-Version': NOTION_V, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   let j = null; try { j = await r.json(); } catch (e) {}
   return { ok: r.ok, status: r.status, j };
 }
@@ -118,7 +118,23 @@ async function logApi(req, env, isOwner) {
   if (req.method === 'GET') {
     const r = await notion(env, `databases/${env.NOTION_DB_ID}/query`, { page_size: 7, sorts: [{ property: '日期', direction: 'descending' }] });
     if (!r.ok) return J({ error: 'notion', status: r.status, code: r.j && r.j.code }, 502);
-    return J({ items: (r.j.results || []).map((x) => ({ d: x.properties['日期'] && x.properties['日期'].date ? x.properties['日期'].date.start : '', url: x.url })) });
+    const txt = (p) => (p && p.rich_text ? p.rich_text.map((t) => t.plain_text || '').join('') : '').slice(0, 80);
+    const sel = (p) => (p && p.select ? p.select.name : '');
+    return J({ items: (r.j.results || []).map((x) => { const P = x.properties || {}; return { id: x.id, d: P['日期'] && P['日期'].date ? P['日期'].date.start : '', wam: sel(P['天氣上午']), wpm: sel(P['天氣下午']), items: txt(P['一 施工項目及數量']), note: txt(P['八 重要事項記錄']), url: x.url }; }) });
+  }
+  if (req.method === 'PATCH') {
+    // 撤銷（移到 Notion 垃圾桶）或復原：只動「施工日誌」資料庫裡、由戰情室送出的那一筆
+    let b; try { b = await req.json(); } catch (e) { return J({ error: 'bad_json' }, 400); }
+    const id = String((b && b.id) || '').replace(/-/g, '');
+    if (!/^[0-9a-f]{32}$/i.test(id)) return J({ error: 'bad_id' }, 400);
+    const g = await notion(env, 'pages/' + id, undefined, 'GET');
+    if (!g.ok) return J({ error: 'notion', status: g.status, code: g.j && g.j.code }, 502);
+    const par = String((g.j.parent && g.j.parent.database_id) || '').replace(/-/g, '');
+    const via = g.j.properties && g.j.properties['填報'] && g.j.properties['填報'].select ? g.j.properties['填報'].select.name : '';
+    if (par !== String(env.NOTION_DB_ID).replace(/-/g, '') || via !== '戰情室') return J({ error: 'not_ours' }, 403);
+    const r = await notion(env, 'pages/' + id, { archived: !b.restore }, 'PATCH');
+    if (!r.ok) return J({ error: 'notion', status: r.status, code: r.j && r.j.code }, 502);
+    return J({ ok: true, archived: !b.restore });
   }
   if (req.method !== 'POST') return J({ error: 'method' }, 405);
   const raw = await req.text(); if (raw.length > 64 * 1024) return J({ error: 'too_big' }, 413);
