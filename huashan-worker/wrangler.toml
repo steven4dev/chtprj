@@ -8,3 +8,12 @@ workers_dev = true
 # 機密（不寫在這裡）：
 # LINE_CHANNEL_ID、LINE_CHANNEL_SECRET、ALLOWED_LINE_USER_ID：由部署流程從 GitHub 的 Actions secrets 寫進 Cloudflare
 # SESSION_KEY（簽登入憑證）、CONTENT_PRIV（解開 content.enc.json 的私鑰）：第一次部署時自動產生，只存在 Cloudflare
+
+# 進度雲端同步：一個帳號一個 Durable Object，只存一份進度快照
+[[durable_objects.bindings]]
+name = "VAULT"
+class_name = "Vault"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Vault"]

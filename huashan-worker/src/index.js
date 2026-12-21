@@ -81,6 +81,35 @@ async function callback(req, env, url) {
   return redirect('/', [clearSt, `hss=${t}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`]);
 }
 
+// 進度雲端同步：只有登入的本人能讀寫；一個帳號只有一份快照，存在 Durable Object（Vault）
+const MAX_STATE = 1024 * 1024;
+async function stateApi(req, env, isOwner) {
+  const J = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { 'Content-Type': 'application/json; charset=utf-8', ...SEC } });
+  if (!isOwner) return J({ error: 'auth' }, 401);
+  const o = req.headers.get('Origin'); if (o && o !== new URL(req.url).origin) return J({ error: 'origin' }, 403);
+  if (!env.VAULT) return J({ error: 'no_store' }, 503);
+  const stub = env.VAULT.get(env.VAULT.idFromName('owner:' + allowed(env)));
+  if (req.method === 'GET') return stub.fetch('https://vault/state');
+  if (req.method !== 'PUT') return J({ error: 'method' }, 405);
+  const raw = await req.text(); if (raw.length > MAX_STATE) return J({ error: 'too_big' }, 413);
+  let b; try { b = JSON.parse(raw); } catch (e) { return J({ error: 'bad_json' }, 400); }
+  if (!b || typeof b.state !== 'object' || !Number.isInteger(b.base)) return J({ error: 'bad_body' }, 400);
+  return stub.fetch('https://vault/state', { method: 'PUT', body: JSON.stringify({ state: b.state, base: b.base, t: Number(b.t) || Date.now() }) });
+}
+
+export class Vault {
+  constructor(ctx) { this.ctx = ctx; }
+  async fetch(req) {
+    const cur = (await this.ctx.storage.get('snap')) || null, rev = cur ? cur.rev : 0;
+    if (req.method === 'GET') return Response.json(cur ? { state: cur.state, rev, t: cur.t } : { state: null, rev: 0, t: 0 }, { headers: { 'Cache-Control': 'no-store' } });
+    const b = await req.json();
+    if (b.base !== rev) return Response.json({ state: cur && cur.state, rev, t: cur ? cur.t : 0 }, { status: 409, headers: { 'Cache-Control': 'no-store' } });
+    const snap = { state: b.state, rev: rev + 1, t: b.t, updated: Date.now() };
+    await this.ctx.storage.put('snap', snap);
+    return Response.json({ ok: true, rev: snap.rev }, { headers: { 'Cache-Control': 'no-store' } });
+  }
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url), p = url.pathname;
@@ -89,9 +118,11 @@ export default {
     if (p === CB) return callback(req, env, url);
     if (p === '/logout') return redirect('/', ['hss=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax']);
     if (p === '/health') return new Response(JSON.stringify({ ok: true, line: true, owner: !!allowed(env), content: !!(ENC && ENC.c), key: !!env.CONTENT_PRIV }), { headers: { 'Content-Type': 'application/json', ...SEC } });
-    if (p !== '/' && p !== '/index.html') return redirect('/');
     const s = await unsign(env.SESSION_KEY, cookie(req, 'hss'));
-    if (s && allowed(env) && s.u === allowed(env)) {
+    const isOwner = !!(s && allowed(env) && s.u === allowed(env));
+    if (p === '/api/state') return stateApi(req, env, isOwner);
+    if (p !== '/' && p !== '/index.html') return redirect('/');
+    if (isOwner) {
       let page = null;
       try { page = await getPage(env); } catch (e) { console.log('decrypt error', e && e.message); }
       return page ? html(page) : html(shell('戰情室', '<h1>戰情室</h1><p>內容還沒準備好，請稍後再試</p>'), 503);
