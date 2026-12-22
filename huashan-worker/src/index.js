@@ -116,6 +116,23 @@ async function logApi(req, env, isOwner) {
   const o = req.headers.get('Origin'); if (o && o !== new URL(req.url).origin) return J({ error: 'origin' }, 403);
   if (!env.NOTION_TOKEN || !env.NOTION_DB_ID) return J({ error: 'no_notion' }, 503);
   if (req.method === 'GET') {
+    const one = new URL(req.url).searchParams.get('id');
+    if (one !== null) {
+      const id = String(one).replace(/-/g, '');
+      if (!/^[0-9a-f]{32}$/i.test(id)) return J({ error: 'bad_id' }, 400);
+      const g = await notion(env, 'pages/' + id, undefined, 'GET');
+      if (!g.ok) return J({ error: 'notion', status: g.status, code: g.j && g.j.code }, 502);
+      const par = String((g.j.parent && g.j.parent.database_id) || '').replace(/-/g, '');
+      if (par !== String(env.NOTION_DB_ID).replace(/-/g, '')) return J({ error: 'not_ours' }, 403);
+      const P = g.j.properties || {}, f = {};
+      for (const [n, v] of Object.entries(P)) {
+        if (v.type === 'title' || v.type === 'rich_text') f[n] = (v[v.type] || []).map((t) => t.plain_text || '').join('');
+        else if (v.type === 'select') f[n] = v.select ? v.select.name : '';
+        else if (v.type === 'number') f[n] = v.number;
+        else if (v.type === 'date') f[n] = v.date ? v.date.start : '';
+      }
+      return J({ id: g.j.id, url: g.j.url, archived: !!(g.j.archived || g.j.in_trash), edited: g.j.last_edited_time, f });
+    }
     const r = await notion(env, `databases/${env.NOTION_DB_ID}/query`, { page_size: 7, sorts: [{ property: '日期', direction: 'descending' }] });
     if (!r.ok) return J({ error: 'notion', status: r.status, code: r.j && r.j.code }, 502);
     const txt = (p) => (p && p.rich_text ? p.rich_text.map((t) => t.plain_text || '').join('') : '').slice(0, 80);
