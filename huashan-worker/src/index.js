@@ -46,10 +46,15 @@ function shell(title, inner) {
 .c{background:#1e293b;padding:28px 24px;border-radius:14px;width:min(340px,88vw);box-shadow:0 10px 30px #0006;text-align:center}
 h1{font-size:19px;margin:0 0 14px}p{color:#cbd5e1;line-height:1.6;font-size:15px}
 a.b{display:block;margin-top:16px;padding:13px;border-radius:9px;background:#06c755;color:#fff;font-size:16px;font-weight:600;text-decoration:none}
+.pr{margin-top:22px;padding-top:18px;border-top:1px solid #334155}.pr .s{font-size:13.5px;color:#94a3b8;margin:0 0 10px}
+.pr input{box-sizing:border-box;width:100%;height:48px;border:1px solid #475569;border-radius:9px;background:#0f172a;color:#fff;font-size:22px;letter-spacing:.25em;text-align:center}
+.pr button{width:100%;margin-top:10px;min-height:46px;border:0;border-radius:9px;background:#2563eb;color:#fff;font-size:16px;font-weight:600;cursor:pointer}
 code{display:block;margin:12px 0;padding:10px;background:#0f172a;border-radius:8px;font-size:14px;word-break:break-all;user-select:all;color:#fff}</style></head>
 <body><div class="c">${inner}</div></body></html>`;
 }
-const loginPage = (msg = '') => html(shell('戰情室', `<h1>🔒 戰情室</h1>${msg ? `<p>${esc(msg)}</p>` : '<p>請用 LINE 登入</p>'}<a class="b" href="/auth/line/start">用 LINE 登入</a>`), msg ? 403 : 200);
+const PAIR_FORM = `<div class="pr"><p class="s">這台電腦不能用 LINE？<br>在已登入的手機打開戰情室，右上角「匯出」選單按「電腦配對碼」，把 8 碼輸入這裡。</p>
+<form method="post" action="/auth/pair" autocomplete="off"><input name="code" inputmode="numeric" pattern="[0-9 ]*" maxlength="9" placeholder="8 碼配對碼" aria-label="8 碼配對碼" required><button type="submit">用配對碼登入</button></form></div>`;
+const loginPage = (msg = '', status) => html(shell('戰情室', `<h1>🔒 戰情室</h1>${msg ? `<p>${esc(msg)}</p>` : '<p>請用 LINE 登入</p>'}<a class="b" href="/auth/line/start">用 LINE 登入</a>${PAIR_FORM}`), status || (msg ? 403 : 200));
 
 async function start(req, env, url) {
   const s = rand(16), nv = rand(16), cv = rand(32);
@@ -80,6 +85,62 @@ async function callback(req, env, url) {
   const t = await sign(env.SESSION_KEY, { u: sub, e: Date.now() + SESSION_DAYS * 864e5 });
   return redirect('/', [clearSt, `hss=${t}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`]);
 }
+
+// 電腦配對碼：已登入的手機產生 8 碼（10 分鐘、用一次就失效），不能用 LINE 的電腦輸入後拿到同一個帳號的登入狀態
+// 碼只存雜湊；連錯 5 次鎖 15 分鐘並作廢目前的碼。計數放在 Durable Object，所有請求看到同一份。
+const PAIR_MIN = 10, PAIR_TRIES = 5, PAIR_LOCK_MIN = 15;
+const sha = async (t) => b64u(await crypto.subtle.digest('SHA-256', enc.encode(t)));
+const pairStub = (env) => env.VAULT.get(env.VAULT.idFromName('pair:' + allowed(env)));
+async function pairNew(req, env, isOwner) {
+  const J = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { 'Content-Type': 'application/json; charset=utf-8', ...SEC } });
+  if (!isOwner) return J({ error: 'auth' }, 401);
+  const o = req.headers.get('Origin'); if (o && o !== new URL(req.url).origin) return J({ error: 'origin' }, 403);
+  if (req.method !== 'POST') return J({ error: 'method' }, 405);
+  if (!env.VAULT) return J({ error: 'no_store' }, 503);
+  const n = crypto.getRandomValues(new Uint32Array(2)); const code = String((n[0] % 10000) * 10000 + (n[1] % 10000)).padStart(8, '0');
+  const exp = Date.now() + PAIR_MIN * 60e3;
+  const r = await pairStub(env).fetch('https://vault/pair/new', { method: 'POST', body: JSON.stringify({ h: await sha(env.SESSION_KEY + ':' + code), exp }) });
+  const j = await r.json();
+  if (!r.ok) return J(j, r.status);
+  return J({ code, exp });
+}
+async function pairRedeem(req, env, url) {
+  if (req.method !== 'POST') return redirect('/');
+  const o = req.headers.get('Origin'); if (o && o !== url.origin) return loginPage('來源不符，請從戰情室網址重新開啟');
+  if (!env.VAULT || !allowed(env)) return loginPage('伺服器還沒設定完成', 503);
+  let code = '';
+  try { const f = await req.formData(); code = String(f.get('code') || '').replace(/\D/g, ''); } catch (e) {}
+  if (!/^\d{8}$/.test(code)) return loginPage('配對碼是 8 位數字，請再輸入一次', 400);
+  const r = await pairStub(env).fetch('https://vault/pair/redeem', { method: 'POST', body: JSON.stringify({ h: await sha(env.SESSION_KEY + ':' + code) }) });
+  const j = await r.json().catch(() => ({}));
+  if (j.ok) {
+    const t = await sign(env.SESSION_KEY, { u: allowed(env), e: Date.now() + SESSION_DAYS * 864e5, d: 'pair' });
+    return redirect('/', [`hss=${t}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`]);
+  }
+  if (j.error === 'locked') return loginPage(`錯太多次，配對碼已作廢。請 ${Math.max(1, Math.ceil((j.until - Date.now()) / 60e3))} 分鐘後在手機重新產生一組。`, 429);
+  return loginPage(`配對碼不對或已過期${Number.isInteger(j.left) && j.left > 0 ? `，還能再試 ${j.left} 次` : ''}。可以在手機重新產生一組。`, 403);
+}
+// 每次回傳戰情室頁面時，加上「電腦配對碼」與「登出這台裝置」（不改封存的內容）
+const PAIR_UI = `<style>#pair-dlg{border:0;border-radius:16px;padding:0;width:min(360px,92vw);background:var(--surface,#fff);color:var(--text,#111);box-shadow:0 20px 60px rgba(0,0,0,.35)}#pair-dlg::backdrop{background:rgba(0,0,0,.45)}
+#pair-dlg .pb{padding:22px 20px 18px;text-align:center}#pair-dlg h3{margin:0 0 6px;font-size:18px}#pair-dlg p{margin:6px 0;font-size:14px;line-height:1.6;color:var(--text-2,#555)}
+#pair-code{margin:14px 0 6px;font:700 34px/1.2 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.12em;color:var(--text,#111)}
+#pair-dlg .pf{display:flex;gap:8px;padding:0 20px 18px}#pair-dlg .pf button{flex:1;min-height:44px;border-radius:10px;border:1px solid var(--border-strong,#ccc);background:var(--surface,#fff);color:var(--text,#111);font-weight:600;font-size:15px;font-family:inherit;cursor:pointer}
+#pair-dlg .pf .pri{background:var(--primary,#1d4ed8);border-color:var(--primary,#1d4ed8);color:var(--on-primary,#fff)}</style>
+<dialog id="pair-dlg" aria-labelledby="pair-t"><div class="pb"><h3 id="pair-t">電腦配對碼</h3><p>在不能用 LINE 的電腦打開戰情室，在登入頁下方輸入：</p><div id="pair-code" aria-live="polite">—</div><p id="pair-m"></p></div>
+<div class="pf"><button type="button" id="pair-again">重新產生</button><button type="button" class="pri" id="pair-x">完成</button></div></dialog>
+<script>(()=>{const d=document.getElementById('pair-dlg'),c=document.getElementById('pair-code'),m=document.getElementById('pair-m');let t=null;
+async function gen(){clearInterval(t);c.textContent='…';m.textContent='';try{const r=await fetch('/api/pair',{method:'POST',credentials:'same-origin',cache:'no-store'});const j=await r.json();
+if(!r.ok||!j.code){c.textContent='—';m.textContent=j.error==='locked'?'剛剛錯太多次，請過 '+Math.max(1,Math.ceil((j.until-Date.now())/6e4))+' 分鐘再試。':j.error==='auth'?'登入已過期，請重新整理再登入。':'產生失敗，請稍後再試。';return;}
+c.textContent=j.code.slice(0,4)+' '+j.code.slice(4);const tick=()=>{const s=Math.max(0,Math.round((j.exp-Date.now())/1e3));m.textContent=s?'這組碼 '+Math.floor(s/60)+' 分 '+String(s%60).padStart(2,'0')+' 秒內有效，用一次就失效。':'已過期，請按「重新產生」。';if(!s){clearInterval(t);c.textContent='—';}};tick();t=setInterval(tick,1000);}catch(e){c.textContent='—';m.textContent='目前連不上伺服器。';}}
+function open(){if(d.showModal)d.showModal();else d.setAttribute('open','');gen();}
+document.getElementById('pair-again').onclick=gen;document.getElementById('pair-x').onclick=()=>{clearInterval(t);c.textContent='—';d.close?d.close():d.removeAttribute('open');};
+d.addEventListener('close',()=>{clearInterval(t);c.textContent='—';});
+function add(){const pop=document.querySelector('#menu .menu-pop');const mk=(txt,fn)=>{const b=document.createElement('button');b.type='button';b.setAttribute('role','menuitem');b.textContent=txt;b.addEventListener('click',e=>{e.stopPropagation();const mn=document.getElementById('menu');if(mn)mn.open=false;fn();});return b;};
+const a=mk('電腦配對碼（不能用 LINE 的電腦）',open),o=mk('登出這台裝置',()=>{location.href='/logout';});
+if(pop){const hr=pop.querySelector('hr');if(hr){pop.insertBefore(a,hr);pop.insertBefore(o,hr);}else{pop.appendChild(a);pop.appendChild(o);}}
+else{const f=document.querySelector('footer')||document.body;const w=document.createElement('div');w.style.cssText='display:flex;gap:8px;justify-content:center;padding:12px';a.className=o.className='btn';w.append(a,o);f.appendChild(w);}}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',add);else add();})();</script>`;
+const withPairUi = (page) => page.includes('</body>') ? page.replace(/<\/body>(?![\s\S]*<\/body>)/, PAIR_UI + '</body>') : page + PAIR_UI;
 
 // 進度雲端同步：只有登入的本人能讀寫；一個帳號只有一份快照，存在 Durable Object（Vault）
 const MAX_STATE = 1024 * 1024;
@@ -169,6 +230,8 @@ async function logApi(req, env, isOwner) {
 export class Vault {
   constructor(ctx) { this.ctx = ctx; }
   async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (path === '/pair/new' || path === '/pair/redeem') return this.pair(req, path);
     const cur = (await this.ctx.storage.get('snap')) || null, rev = cur ? cur.rev : 0;
     if (req.method === 'GET') return Response.json(cur ? { state: cur.state, rev, t: cur.t } : { state: null, rev: 0, t: 0 }, { headers: { 'Cache-Control': 'no-store' } });
     const b = await req.json();
@@ -176,6 +239,23 @@ export class Vault {
     const snap = { state: b.state, rev: rev + 1, t: b.t, updated: Date.now() };
     await this.ctx.storage.put('snap', snap);
     return Response.json({ ok: true, rev: snap.rev }, { headers: { 'Cache-Control': 'no-store' } });
+  }
+  async pair(req, path) {
+    const H = { headers: { 'Cache-Control': 'no-store' } }, now = Date.now(), b = await req.json();
+    const p = (await this.ctx.storage.get('pair')) || { h: '', exp: 0, bad: 0, lock: 0 };
+    if (p.lock > now) return Response.json({ error: 'locked', until: p.lock }, { status: 429, ...H });
+    if (path === '/pair/new') {
+      await this.ctx.storage.put('pair', { h: String(b.h || ''), exp: Number(b.exp) || 0, bad: 0, lock: 0 });
+      return Response.json({ ok: true }, H);
+    }
+    if (p.h && p.exp > now && b.h === p.h) {
+      await this.ctx.storage.put('pair', { h: '', exp: 0, bad: 0, lock: 0 });
+      return Response.json({ ok: true }, H);
+    }
+    const bad = (p.bad || 0) + 1;
+    if (bad >= 5) { const lock = now + 15 * 60e3; await this.ctx.storage.put('pair', { h: '', exp: 0, bad: 0, lock }); return Response.json({ error: 'locked', until: lock }, { status: 429, ...H }); }
+    await this.ctx.storage.put('pair', { ...p, bad });
+    return Response.json({ error: 'bad', left: 5 - bad }, { status: 403, ...H });
   }
 }
 
@@ -185,17 +265,19 @@ export default {
     if (!env.SESSION_KEY || !env.LINE_CHANNEL_ID || !env.LINE_CHANNEL_SECRET) return html(shell('戰情室', '<h1>戰情室</h1><p>伺服器還沒設定完成</p>'), 503);
     if (p === '/auth/line/start') return start(req, env, url);
     if (p === CB) return callback(req, env, url);
+    if (p === '/auth/pair') return pairRedeem(req, env, url);
     if (p === '/logout') return redirect('/', ['hss=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax']);
     if (p === '/health') return new Response(JSON.stringify({ ok: true, line: true, owner: !!allowed(env), content: !!(ENC && ENC.c), key: !!env.CONTENT_PRIV, notion: !!(env.NOTION_TOKEN && env.NOTION_DB_ID) }), { headers: { 'Content-Type': 'application/json', ...SEC } });
     const s = await unsign(env.SESSION_KEY, cookie(req, 'hss'));
     const isOwner = !!(s && allowed(env) && s.u === allowed(env));
     if (p === '/api/state') return stateApi(req, env, isOwner);
     if (p === '/api/log') return logApi(req, env, isOwner);
+    if (p === '/api/pair') return pairNew(req, env, isOwner);
     if (p !== '/' && p !== '/index.html') return redirect('/');
     if (isOwner) {
       let page = null;
       try { page = await getPage(env); } catch (e) { console.log('decrypt error', e && e.message); }
-      return page ? html(page) : html(shell('戰情室', '<h1>戰情室</h1><p>內容還沒準備好，請稍後再試</p>'), 503);
+      return page ? html(withPairUi(page)) : html(shell('戰情室', '<h1>戰情室</h1><p>內容還沒準備好，請稍後再試</p>'), 503);
     }
     return loginPage();
   },
