@@ -55,7 +55,7 @@ a.b{display:block;margin-top:16px;padding:13px;border-radius:9px;background:#06c
 code{display:block;margin:12px 0;padding:10px;background:#0f172a;border-radius:8px;font-size:14px;word-break:break-all;user-select:all;color:#fff}</style></head>
 <body><div class="c">${inner}</div></body></html>`;
 }
-const PAIR_FORM = `<div class="pr"><p class="s">這台電腦不能用 LINE？<br>在已登入的手機打開戰情室，右上角「匯出」選單按「電腦配對碼」，把 8 碼輸入這裡。</p>
+const PAIR_FORM = `<div class="pr"><p class="s">這台電腦不能用 LINE？<br>在已登入的手機打開戰情室，右上角三條線選單按「電腦配對碼」，把 8 碼輸入這裡。</p>
 <form method="post" action="/auth/pair" autocomplete="off"><input name="code" inputmode="numeric" pattern="[0-9 ]*" maxlength="9" placeholder="8 碼配對碼" aria-label="8 碼配對碼" required><button type="submit">用配對碼登入</button></form></div>`;
 const loginPage = (msg = '', status) => html(shell('戰情室', `<h1>🔒 戰情室</h1>${msg ? `<p class="m" role="alert">${esc(msg)}</p>` : '<p>請用 LINE 登入</p>'}<a class="b" href="/auth/line/start">用 LINE 登入</a>${PAIR_FORM}`), status || (msg ? 403 : 200));
 
