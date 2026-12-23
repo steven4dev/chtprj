@@ -33,6 +33,8 @@ async function getPage(env) {
   PAGE_CACHE = new TextDecoder().decode(pt);
   return PAGE_CACHE;
 }
+// 是否從本站送出：頁面設了 no-referrer，部分瀏覽器送出的 Origin 會是 "null"，所以以 Sec-Fetch-Site 為準
+const sameSite = (req) => { const o = req.headers.get('Origin'), sfs = req.headers.get('Sec-Fetch-Site'); if (sfs && sfs !== 'same-origin') return false; return !o || o === 'null' ? true : o === new URL(req.url).origin; };
 const allowed = (env) => String(env.ALLOWED_LINE_USER_ID || '').trim();
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -45,6 +47,7 @@ function shell(title, inner) {
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif}
 .c{background:#1e293b;padding:28px 24px;border-radius:14px;width:min(340px,88vw);box-shadow:0 10px 30px #0006;text-align:center}
 h1{font-size:19px;margin:0 0 14px}p{color:#cbd5e1;line-height:1.6;font-size:15px}
+.m{margin:0 0 6px;padding:10px 12px;border-radius:9px;background:#7f1d1d;color:#fecaca;font-weight:600}
 a.b{display:block;margin-top:16px;padding:13px;border-radius:9px;background:#06c755;color:#fff;font-size:16px;font-weight:600;text-decoration:none}
 .pr{margin-top:22px;padding-top:18px;border-top:1px solid #334155}.pr .s{font-size:13.5px;color:#94a3b8;margin:0 0 10px}
 .pr input{box-sizing:border-box;width:100%;height:48px;border:1px solid #475569;border-radius:9px;background:#0f172a;color:#fff;font-size:22px;letter-spacing:.25em;text-align:center}
@@ -54,7 +57,7 @@ code{display:block;margin:12px 0;padding:10px;background:#0f172a;border-radius:8
 }
 const PAIR_FORM = `<div class="pr"><p class="s">這台電腦不能用 LINE？<br>在已登入的手機打開戰情室，右上角「匯出」選單按「電腦配對碼」，把 8 碼輸入這裡。</p>
 <form method="post" action="/auth/pair" autocomplete="off"><input name="code" inputmode="numeric" pattern="[0-9 ]*" maxlength="9" placeholder="8 碼配對碼" aria-label="8 碼配對碼" required><button type="submit">用配對碼登入</button></form></div>`;
-const loginPage = (msg = '', status) => html(shell('戰情室', `<h1>🔒 戰情室</h1>${msg ? `<p>${esc(msg)}</p>` : '<p>請用 LINE 登入</p>'}<a class="b" href="/auth/line/start">用 LINE 登入</a>${PAIR_FORM}`), status || (msg ? 403 : 200));
+const loginPage = (msg = '', status) => html(shell('戰情室', `<h1>🔒 戰情室</h1>${msg ? `<p class="m" role="alert">${esc(msg)}</p>` : '<p>請用 LINE 登入</p>'}<a class="b" href="/auth/line/start">用 LINE 登入</a>${PAIR_FORM}`), status || (msg ? 403 : 200));
 
 async function start(req, env, url) {
   const s = rand(16), nv = rand(16), cv = rand(32);
@@ -94,7 +97,7 @@ const pairStub = (env) => env.VAULT.get(env.VAULT.idFromName('pair:' + allowed(e
 async function pairNew(req, env, isOwner) {
   const J = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { 'Content-Type': 'application/json; charset=utf-8', ...SEC } });
   if (!isOwner) return J({ error: 'auth' }, 401);
-  const o = req.headers.get('Origin'); if (o && o !== new URL(req.url).origin) return J({ error: 'origin' }, 403);
+  if (!sameSite(req)) return J({ error: 'origin' }, 403);
   if (req.method !== 'POST') return J({ error: 'method' }, 405);
   if (!env.VAULT) return J({ error: 'no_store' }, 503);
   const n = crypto.getRandomValues(new Uint32Array(2)); const code = String((n[0] % 10000) * 10000 + (n[1] % 10000)).padStart(8, '0');
@@ -106,7 +109,9 @@ async function pairNew(req, env, isOwner) {
 }
 async function pairRedeem(req, env, url) {
   if (req.method !== 'POST') return redirect('/');
-  const o = req.headers.get('Origin'); if (o && o !== url.origin) return loginPage('來源不符，請從戰情室網址重新開啟');
+  // 頁面設了 no-referrer，瀏覽器送表單時 Origin 會是 "null"；改用 Sec-Fetch-Site 判斷是不是從本站送出
+  const o = req.headers.get('Origin'), sfs = req.headers.get('Sec-Fetch-Site');
+  if ((sfs && sfs !== 'same-origin') || (o && o !== 'null' && o !== url.origin)) return loginPage('來源不符，請從戰情室網址重新開啟');
   if (!env.VAULT || !allowed(env)) return loginPage('伺服器還沒設定完成', 503);
   let code = '';
   try { const f = await req.formData(); code = String(f.get('code') || '').replace(/\D/g, ''); } catch (e) {}
@@ -147,7 +152,7 @@ const MAX_STATE = 1024 * 1024;
 async function stateApi(req, env, isOwner) {
   const J = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { 'Content-Type': 'application/json; charset=utf-8', ...SEC } });
   if (!isOwner) return J({ error: 'auth' }, 401);
-  const o = req.headers.get('Origin'); if (o && o !== new URL(req.url).origin) return J({ error: 'origin' }, 403);
+  if (!sameSite(req)) return J({ error: 'origin' }, 403);
   if (!env.VAULT) return J({ error: 'no_store' }, 503);
   const stub = env.VAULT.get(env.VAULT.idFromName('owner:' + allowed(env)));
   if (req.method === 'GET') return stub.fetch('https://vault/state');
@@ -174,7 +179,7 @@ async function notion(env, path, body, method = 'POST') {
 async function logApi(req, env, isOwner) {
   const J = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { 'Content-Type': 'application/json; charset=utf-8', ...SEC } });
   if (!isOwner) return J({ error: 'auth' }, 401);
-  const o = req.headers.get('Origin'); if (o && o !== new URL(req.url).origin) return J({ error: 'origin' }, 403);
+  if (!sameSite(req)) return J({ error: 'origin' }, 403);
   if (!env.NOTION_TOKEN || !env.NOTION_DB_ID) return J({ error: 'no_notion' }, 503);
   if (req.method === 'GET') {
     const one = new URL(req.url).searchParams.get('id');
