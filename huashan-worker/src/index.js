@@ -1,4 +1,4 @@
-// 華山弱電戰情室：只有指定的 LINE 帳號登入後才看得到內容。
+// 華山弱電戰情室：只有指定的 LINE 帳號（本人）登入後才看得到內容；本人核准的同事可以「只看」（伺服器 v261224.08 起）。
 // 內容 content.enc.json 用 Worker 的公鑰封存（ECDH P-256 + AES-GCM），只有存在 Cloudflare 的私鑰 CONTENT_PRIV 解得開；
 // repo 公開也沒關係，沒有私鑰就看不到內容。沒登入的人只會看到登入畫面。
 import ENC from '../content.enc.json';
@@ -48,7 +48,8 @@ function shell(title, inner) {
 .c{background:#1e293b;padding:28px 24px;border-radius:14px;width:min(340px,88vw);box-shadow:0 10px 30px #0006;text-align:center}
 h1{font-size:19px;margin:0 0 14px}p{color:#cbd5e1;line-height:1.6;font-size:15px}
 .m{margin:0 0 6px;padding:10px 12px;border-radius:9px;background:#7f1d1d;color:#fecaca;font-weight:600}
-a.b{display:block;margin-top:16px;padding:13px;border-radius:9px;background:#06c755;color:#fff;font-size:16px;font-weight:600;text-decoration:none}
+a.b{display:block;margin-top:16px;padding:13px;border-radius:9px;background:#06C755;color:#fff;font-size:16px;font-weight:600;text-decoration:none}
+a.b:hover{background:linear-gradient(rgba(0,0,0,.1),rgba(0,0,0,.1)),#06C755}a.b:active{background:linear-gradient(rgba(0,0,0,.3),rgba(0,0,0,.3)),#06C755}
 .pr{margin-top:22px;padding-top:18px;border-top:1px solid #334155}.pr .s{font-size:13.5px;color:#94a3b8;margin:0 0 10px}
 .pr input{box-sizing:border-box;width:100%;height:48px;border:1px solid #475569;border-radius:9px;background:#0f172a;color:#fff;font-size:22px;letter-spacing:.25em;text-align:center}
 .pr button{width:100%;margin-top:10px;min-height:46px;border:0;border-radius:9px;background:#2563eb;color:#fff;font-size:16px;font-weight:600;cursor:pointer}
@@ -63,7 +64,7 @@ async function start(req, env, url) {
   const s = rand(16), nv = rand(16), cv = rand(32);
   const ch = b64u(await crypto.subtle.digest('SHA-256', enc.encode(cv)));
   const st = await sign(env.SESSION_KEY, { s, nv, cv, e: Date.now() + STATE_MIN * 60e3 });
-  const q = new URLSearchParams({ response_type: 'code', client_id: env.LINE_CHANNEL_ID, redirect_uri: url.origin + CB, state: st, scope: 'openid', nonce: nv, code_challenge: ch, code_challenge_method: 'S256' });
+  const q = new URLSearchParams({ response_type: 'code', client_id: env.LINE_CHANNEL_ID, redirect_uri: url.origin + CB, state: st, scope: 'openid profile', nonce: nv, code_challenge: ch, code_challenge_method: 'S256' });
   return redirect(LINE_AUTH + '?' + q, [`hsst=${st}; Path=/auth; Max-Age=${STATE_MIN * 60}; HttpOnly; Secure; SameSite=Lax`]);
 }
 
@@ -73,36 +74,72 @@ async function callback(req, env, url) {
   if (!st || (ck && ck !== qs)) return loginPage('登入逾時，請再登入一次');
   if (url.searchParams.get('error')) return loginPage('已取消 LINE 登入');
   const code = url.searchParams.get('code'); if (!code) return loginPage('LINE 登入沒有完成，請再試一次');
-  let sub;
+  let sub, prof = { name: '', pic: '' };
   try {
     const tr = await fetch(LINE_TOKEN, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: url.origin + CB, client_id: env.LINE_CHANNEL_ID, client_secret: env.LINE_CHANNEL_SECRET, code_verifier: st.cv }) });
     const tj = await tr.json(); if (!tr.ok || !tj.id_token) { console.log('token fail', tr.status, tj.error); return loginPage('LINE 登入沒有完成，請再試一次'); }
     const vr = await fetch(LINE_VERIFY, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ id_token: tj.id_token, client_id: env.LINE_CHANNEL_ID, nonce: st.nv }) });
     const vj = await vr.json(); if (!vr.ok || !vj.sub) { console.log('verify fail', vr.status, vj.error); return loginPage('LINE 登入沒有完成，請再試一次'); }
-    sub = String(vj.sub);
+    sub = String(vj.sub); prof = { name: String(vj.name || '').slice(0, 40), pic: /^https:\/\/[a-z0-9.-]+\.line-scdn\.net\//.test(vj.picture || '') ? String(vj.picture).slice(0, 300) : '' };
   } catch (e) { console.log('callback error', e && e.message); return loginPage('LINE 登入沒有完成，請再試一次'); }
   const who = allowed(env);
   // 第一次設定：還沒指定帳號時，只告訴登入的人他自己的代號，不給任何內容
   if (!who) return html(shell('設定', `<h1>還差最後一步</h1><p>你的 LINE 代號是：</p><code>${esc(sub)}</code><p>把它貼到 GitHub chtprj 的 secret「ALLOWED_LINE_USER_ID」，再跑一次部署，之後就只有這個帳號能看。</p>`), 200, { 'Set-Cookie': clearSt });
-  if (sub !== who) { console.log('denied login'); return loginPage('這個 LINE 帳號沒有權限'); }
+  if (sub !== who) {
+    // 同事：送出申請（或沿用既有紀錄），一律要本人核准才看得到內容
+    if (!env.VAULT) return loginPage('這個 LINE 帳號沒有權限');
+    const a = await aclCall(env, 'apply', { u: sub, name: prof.name, pic: prof.pic });
+    if (!a || a.error) return html(shell('戰情室', `<h1>戰情室</h1><p>${a && a.error === 'full' ? '目前申請的人數已滿，請直接聯絡戰情室負責人。' : '目前不接受新的申請，請稍後再試或直接聯絡戰情室負責人。'}</p>`), 429, { 'Set-Cookie': clearSt });
+  }
   const t = await sign(env.SESSION_KEY, { u: sub, e: Date.now() + SESSION_DAYS * 864e5 });
   return redirect('/', [clearSt, `hss=${t}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`]);
+}
+
+// 同事名單（只能看）：存在本人的 Durable Object「acl:本人」，每次請求都重新查，移除後下一次請求就失效。
+// 名單含 LINE 名稱、頭像網址與 LINE 代號，只回給本人，不寫進記錄檔。
+const aclStub = (env) => env.VAULT.get(env.VAULT.idFromName('acl:' + allowed(env)));
+async function aclCall(env, op, body) { try { const r = await aclStub(env).fetch('https://vault/acl/' + op, { method: 'POST', body: JSON.stringify(body || {}) }); return await r.json(); } catch (e) { return null; } }
+// 角色：owner 本人／viewer 已核准的同事／pending 等待核准／denied 已拒絕或移除／none 沒登入
+async function roleOf(env, s) {
+  if (!s || !s.u || !allowed(env)) return { r: 'none' };
+  if (s.u === allowed(env)) return { r: 'owner', u: s.u };
+  if (!env.VAULT) return { r: 'none' };
+  const m = await aclCall(env, 'get', { u: s.u });
+  if (!m || !m.st) return { r: 'none', u: s.u };
+  return { r: m.st === 'ok' ? 'viewer' : m.st === 'pending' ? 'pending' : 'denied', u: s.u };
+}
+const pendingPage = () => html(shell('等待核准', '<h1>⏳ 等待核准</h1><p>已收到你的申請。戰情室負責人核准後，重新整理這一頁就能看到內容（只能看，不能修改）。</p><a class="b" href="/">重新整理</a><p style="margin-top:14px"><a href="/logout" style="color:#94a3b8">改用其他帳號</a></p>'));
+const deniedPage = () => html(shell('沒有權限', '<h1>沒有權限</h1><p>這個 LINE 帳號目前不能看戰情室。如有需要，請直接聯絡戰情室負責人。</p><p><a href="/logout" style="color:#94a3b8">登出</a></p>'), 403);
+// 同事名單管理：只有本人能用；要求同源、JSON 與自訂標頭，防止別的網站偽造請求
+async function teamApi(req, env, role) {
+  const J = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { 'Content-Type': 'application/json; charset=utf-8', ...SEC } });
+  if (role.r !== 'owner') return J({ error: 'auth' }, role.r === 'none' ? 401 : 403);
+  if (!sameSite(req)) return J({ error: 'origin' }, 403);
+  if (!env.VAULT) return J({ error: 'no_store' }, 503);
+  if (req.method === 'GET') { const l = await aclCall(env, 'list'); return l ? J(l) : J({ error: 'store' }, 502); }
+  if (req.method !== 'POST') return J({ error: 'method' }, 405);
+  if (req.headers.get('X-HS-Req') !== '1' || !/^application\/json/.test(req.headers.get('Content-Type') || '')) return J({ error: 'origin' }, 403);
+  let b; try { b = await req.json(); } catch (e) { return J({ error: 'bad_json' }, 400); }
+  const u = String((b && b.u) || ''), act = String((b && b.act) || '');
+  if (!/^U[0-9a-f]{32}$/.test(u) || !['ok', 'deny', 'remove', 'forget'].includes(act)) return J({ error: 'bad_body' }, 400);
+  const r = await aclCall(env, 'set', { u, act });
+  return r && r.ok ? J(r) : J({ error: (r && r.error) || 'store' }, 400);
 }
 
 // 電腦配對碼：已登入的手機產生 8 碼（10 分鐘、用一次就失效），不能用 LINE 的電腦輸入後拿到同一個帳號的登入狀態
 // 碼只存雜湊；連錯 5 次鎖 15 分鐘並作廢目前的碼。計數放在 Durable Object，所有請求看到同一份。
 const PAIR_MIN = 10, PAIR_TRIES = 5, PAIR_LOCK_MIN = 15;
 const sha = async (t) => b64u(await crypto.subtle.digest('SHA-256', enc.encode(t)));
-const pairStub = (env) => env.VAULT.get(env.VAULT.idFromName('pair:' + allowed(env)));
-async function pairNew(req, env, isOwner) {
+const pairStub = (env) => env.VAULT.get(env.VAULT.idFromName('pairs:' + allowed(env)));
+async function pairNew(req, env, role) {
   const J = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { 'Content-Type': 'application/json; charset=utf-8', ...SEC } });
-  if (!isOwner) return J({ error: 'auth' }, 401);
+  if (role.r !== 'owner' && role.r !== 'viewer') return J({ error: 'auth' }, 401);
   if (!sameSite(req)) return J({ error: 'origin' }, 403);
   if (req.method !== 'POST') return J({ error: 'method' }, 405);
   if (!env.VAULT) return J({ error: 'no_store' }, 503);
   const n = crypto.getRandomValues(new Uint32Array(2)); const code = String((n[0] % 10000) * 10000 + (n[1] % 10000)).padStart(8, '0');
   const exp = Date.now() + PAIR_MIN * 60e3;
-  const r = await pairStub(env).fetch('https://vault/pair/new', { method: 'POST', body: JSON.stringify({ h: await sha(env.SESSION_KEY + ':' + code), exp }) });
+  const r = await pairStub(env).fetch('https://vault/pair/new', { method: 'POST', body: JSON.stringify({ h: await sha(env.SESSION_KEY + ':' + code), exp, u: role.u }) });
   const j = await r.json();
   if (!r.ok) return J(j, r.status);
   return J({ code, exp });
@@ -118,8 +155,9 @@ async function pairRedeem(req, env, url) {
   if (!/^\d{8}$/.test(code)) return loginPage('配對碼是 8 位數字，請再輸入一次', 400);
   const r = await pairStub(env).fetch('https://vault/pair/redeem', { method: 'POST', body: JSON.stringify({ h: await sha(env.SESSION_KEY + ':' + code) }) });
   const j = await r.json().catch(() => ({}));
-  if (j.ok) {
-    const t = await sign(env.SESSION_KEY, { u: allowed(env), e: Date.now() + SESSION_DAYS * 864e5, d: 'pair' });
+  if (j.ok && j.u) {
+    // 配對碼沿用產生者的身分；權限每次請求重新查（同事被移除，配對的電腦也一起失效）
+    const t = await sign(env.SESSION_KEY, { u: j.u, e: Date.now() + SESSION_DAYS * 864e5, d: 'pair' });
     return redirect('/', [`hss=${t}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`]);
   }
   if (j.error === 'locked') return loginPage(`錯太多次，配對碼已作廢。請 ${Math.max(1, Math.ceil((j.until - Date.now()) / 60e3))} 分鐘後在手機重新產生一組。`, 429);
@@ -207,17 +245,63 @@ try{
 }catch(e){}
 try{renderHome();}catch(e){}
 })();</script>`;
-const withPairUi = (page) => { const add = PAIR_UI + LOGSYNC_UI + MGRLITE_UI; return page.includes('</body>') ? page.replace(/<\/body>(?![\s\S]*<\/body>)/, add + '</body>') : page + add; };
+// 同事（只能看）：伺服器已擋下所有寫入；這段只讓畫面清楚標示「僅供檢視」、關掉編輯，並且不把本人的進度存進同事裝置。
+const VIEWER_UI = `<style>#hs-ro{position:sticky;top:0;z-index:60;margin:0;padding:10px 16px;background:#fff4e5;color:#7a4300;border-bottom:1px solid #f0c27b;font-size:14px;font-weight:600;text-align:center}
+html[data-theme=dark] #hs-ro{background:#3a2a10;color:#ffd79a;border-color:#6b4d1f}
+body.hs-ro [data-act="slog-open"],body.hs-ro [data-act="backup"],body.hs-ro [data-act="restore"],body.hs-ro [data-act="reset"],body.hs-ro [data-act="csv"]{display:none!important}</style>
+<script>(()=>{window.__HS_VIEWER=1;document.body.classList.add('hs-ro');
+const bar=document.createElement('p');bar.id='hs-ro';bar.setAttribute('role','status');bar.textContent='僅供檢視：這是戰情室負責人的進度與日誌，你不能修改。';document.body.insertBefore(bar,document.body.firstChild);
+const ALLOW=new Set(['theme','dismiss','scrollto','kdall','lg-view','lv-close','pmqcopy','eqall','print','slog-close']);
+const SEARCH=new Set(['q-sub','q-csd']);
+const msg=()=>{try{note('僅供檢視，不能修改');}catch(e){}};
+document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-act]');if(!b||ALLOW.has(b.dataset.act))return;e.preventDefault();e.stopImmediatePropagation();msg();},true);
+['change','input'].forEach(t=>document.addEventListener(t,e=>{const x=e.target;if(!x||SEARCH.has(x.id))return;if(x.closest&&x.closest('main,#slog-dlg')){e.stopImmediatePropagation();}},true));
+const lock=()=>{document.querySelectorAll('main input,main select,main textarea').forEach(x=>{if(SEARCH.has(x.id)||x.type==='search')return;if(x.id==='pmq-text')return;x.disabled=true;});};
+new MutationObserver(lock).observe(document.body,{childList:true,subtree:true});lock();
+/* 不存進本機、不上傳：只顯示雲端上本人的進度 */
+try{window.save=function(){try{saveLabel();}catch(e){}};window.queueSync=function(){};window.push=async function(){};}catch(e){}
+window.adopt=function(remote,t){const tab=state.tab,th=state.theme;state=clean(remote);state.tab=tab;state.theme=th;state.t=t||1;renderAll();};
+window.pull=async function(){try{const r=await fetch('/api/state',{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw 0;const j=await r.json();if(j.state)adopt(j.state,j.t);else adopt(null,0);syncOk=true;}catch(e){syncOk=false;}try{saveLabel();const el=document.getElementById('save');if(el&&syncOk)el.lastElementChild.textContent='僅供檢視';}catch(e){}};
+window.pull();})();</script>`;
+// 本人才有：選單多一個「同事（只能看）」，可核准、拒絕、移除申請的人
+const TEAM_UI = `<style>#team-dlg{border:0;border-radius:16px;padding:0;width:min(420px,94vw);max-height:86vh;background:var(--surface,#fff);color:var(--text,#111);box-shadow:0 20px 60px rgba(0,0,0,.35)}#team-dlg::backdrop{background:rgba(0,0,0,.45)}
+#team-dlg .tb{padding:18px 18px 8px;overflow:auto;max-height:70vh}#team-dlg h3{margin:0 0 4px;font-size:18px}#team-dlg h4{margin:14px 0 4px;font-size:14px;color:var(--text-2,#555)}#team-dlg p{margin:4px 0;font-size:13.5px;line-height:1.6;color:var(--text-2,#555)}
+.tm{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--border,#ddd)}.tm img,.tm .av{width:40px;height:40px;border-radius:50%;flex:none;background:var(--surface-2,#eee);object-fit:cover}.tm .nm{flex:1;min-width:0}.tm .nm b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tm .nm span{font-size:12.5px;color:var(--text-3,#777)}
+.tm button,#team-dlg .tf button{min-height:44px;padding:0 12px;border-radius:10px;border:1px solid var(--border-strong,#ccc);background:var(--surface,#fff);color:var(--text,#111);font-weight:600;font-size:14px;font-family:inherit;cursor:pointer}
+.tm button.ok{background:#06C755;border-color:#06C755;color:#fff}.tm button.warn{color:var(--red,#c00)}.tm button.armed{background:var(--red,#c00);border-color:var(--red,#c00);color:#fff}
+#team-dlg .tf{display:flex;justify-content:flex-end;padding:10px 18px 16px}</style>
+<dialog id="team-dlg" aria-labelledby="team-t"><div class="tb"><h3 id="team-t">同事（只能看）</h3><p>同事用自己的 LINE 登入後會出現在這裡。核准後只能看你的進度和日誌，不能修改；移除後，他下次開啟或重新整理就進不來（已看過的內容收不回）。</p><div id="team-list"><p>讀取中…</p></div></div><div class="tf"><button type="button" id="team-x">完成</button></div></dialog>
+<script>(()=>{const d=document.getElementById('team-dlg'),L=document.getElementById('team-list');
+const E=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ST={pending:'申請中',ok:'已核准（只能看）',denied:'已拒絕',removed:'已移除'};
+const md=t=>{if(!t)return '';const x=new Date(t);return (x.getMonth()+1)+'/'+x.getDate();};
+async function load(){L.innerHTML='<p>讀取中…</p>';try{const r=await fetch('/api/team',{credentials:'same-origin',cache:'no-store'});const j=await r.json();if(!r.ok)throw j;draw(j.items||[]);}catch(e){L.innerHTML='<p>讀不到名單，請稍後再試。</p>';}}
+function row(m){const av=m.pic?'<img src="'+E(m.pic)+'" alt="" referrerpolicy="no-referrer">':'<span class="av"></span>';
+  const bt=m.st==='pending'?'<button type="button" class="ok" data-t="ok">核准</button><button type="button" data-t="deny">拒絕</button>':m.st==='ok'?'<button type="button" class="warn" data-t="remove">移除</button>':'<button type="button" data-t="ok">重新核准</button><button type="button" data-t="forget">刪除紀錄</button>';
+  return '<div class="tm" data-u="'+E(m.u)+'">'+av+'<span class="nm"><b>'+E(m.name||'（沒有名稱）')+'</b><span>'+ST[m.st]+' · '+md(m.st==='pending'?m.at:m.upd)+'</span></span>'+bt+'</div>';}
+function draw(xs){const g=k=>xs.filter(m=>k.includes(m.st));const P=g(['pending']),O=g(['ok']),X=g(['denied','removed']);
+  L.innerHTML=(xs.length?'':'<p>目前沒有人申請。請同事用自己的 LINE 打開戰情室網址並登入。</p>')+(P.length?'<h4>申請中 '+P.length+'</h4>'+P.map(row).join(''):'')+(O.length?'<h4>已核准 '+O.length+'</h4>'+O.map(row).join(''):'')+(X.length?'<h4>已拒絕或移除 '+X.length+'</h4>'+X.map(row).join(''):'');}
+L.addEventListener('click',async e=>{const b=e.target.closest('button[data-t]');if(!b)return;const u=b.closest('.tm').dataset.u,t=b.dataset.t;
+  if((t==='remove'||t==='forget')&&!b.classList.contains('armed')){b.classList.add('armed');b.textContent='再按一次確認';setTimeout(()=>{if(b.isConnected){b.classList.remove('armed');b.textContent=t==='remove'?'移除':'刪除紀錄';}},4000);return;}
+  b.disabled=true;try{const r=await fetch('/api/team',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-HS-Req':'1'},body:JSON.stringify({u,act:t})});if(!r.ok)throw 0;}catch(e){b.disabled=false;try{note('沒有成功，請再試一次');}catch(x){}return;}
+  try{note({ok:'已核准，對方重新整理就能看',deny:'已拒絕',remove:'已移除，對方下次開啟就進不來',forget:'已刪除紀錄'}[t]);}catch(x){}load();});
+document.getElementById('team-x').onclick=()=>{d.close?d.close():d.removeAttribute('open');};
+function add(){const pop=document.querySelector('#menu .menu-pop');const b=document.createElement('button');b.type='button';b.setAttribute('role','menuitem');b.textContent='同事（只能看）';
+  b.addEventListener('click',e=>{e.stopPropagation();const mn=document.getElementById('menu');if(mn)mn.open=false;if(d.showModal)d.showModal();else d.setAttribute('open','');load();});
+  if(pop){const hr=pop.querySelector('hr');if(hr)pop.insertBefore(b,hr);else pop.appendChild(b);}}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',add);else add();})();</script>`;
+const withPairUi = (page, role = 'owner') => { const add = (role === 'viewer' ? VIEWER_UI : TEAM_UI) + PAIR_UI + LOGSYNC_UI + MGRLITE_UI; return page.includes('</body>') ? page.replace(/<\/body>(?![\s\S]*<\/body>)/, add + '</body>') : page + add; };
 
 // 進度雲端同步：只有登入的本人能讀寫；一個帳號只有一份快照，存在 Durable Object（Vault）
 const MAX_STATE = 1024 * 1024;
-async function stateApi(req, env, isOwner) {
+async function stateApi(req, env, role) {
   const J = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { 'Content-Type': 'application/json; charset=utf-8', ...SEC } });
-  if (!isOwner) return J({ error: 'auth' }, 401);
+  if (role.r !== 'owner' && role.r !== 'viewer') return J({ error: 'auth' }, 401);
   if (!sameSite(req)) return J({ error: 'origin' }, 403);
   if (!env.VAULT) return J({ error: 'no_store' }, 503);
   const stub = env.VAULT.get(env.VAULT.idFromName('owner:' + allowed(env)));
   if (req.method === 'GET') return stub.fetch('https://vault/state');
+  if (role.r !== 'owner') return J({ error: 'readonly' }, 403);
   if (req.method !== 'PUT') return J({ error: 'method' }, 405);
   const raw = await req.text(); if (raw.length > MAX_STATE) return J({ error: 'too_big' }, 413);
   let b; try { b = JSON.parse(raw); } catch (e) { return J({ error: 'bad_json' }, 400); }
@@ -238,11 +322,12 @@ async function notion(env, path, body, method = 'POST') {
   let j = null; try { j = await r.json(); } catch (e) {}
   return { ok: r.ok, status: r.status, j };
 }
-async function logApi(req, env, isOwner) {
+async function logApi(req, env, role) {
   const J = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { 'Content-Type': 'application/json; charset=utf-8', ...SEC } });
-  if (!isOwner) return J({ error: 'auth' }, 401);
+  if (role.r !== 'owner' && role.r !== 'viewer') return J({ error: 'auth' }, 401);
   if (!sameSite(req)) return J({ error: 'origin' }, 403);
   if (!env.NOTION_TOKEN || !env.NOTION_DB_ID) return J({ error: 'no_notion' }, 503);
+  if (req.method !== 'GET' && role.r !== 'owner') return J({ error: 'readonly' }, 403);
   if (req.method === 'GET') {
     // 最近有日誌的日期（Notion 裡實際存在、未撤銷的），給「填報施工日誌」例行事項用
     if (new URL(req.url).searchParams.get('latest') !== null) {
@@ -314,6 +399,7 @@ export class Vault {
   async fetch(req) {
     const path = new URL(req.url).pathname;
     if (path === '/pair/new' || path === '/pair/redeem') return this.pair(req, path);
+    if (path.startsWith('/acl/')) return this.acl(req, path.slice(5));
     const cur = (await this.ctx.storage.get('snap')) || null, rev = cur ? cur.rev : 0;
     if (req.method === 'GET') return Response.json(cur ? { state: cur.state, rev, t: cur.t } : { state: null, rev: 0, t: 0 }, { headers: { 'Cache-Control': 'no-store' } });
     const b = await req.json();
@@ -322,22 +408,64 @@ export class Vault {
     await this.ctx.storage.put('snap', snap);
     return Response.json({ ok: true, rev: snap.rev }, { headers: { 'Cache-Control': 'no-store' } });
   }
+  // 配對碼：每個身分一組（新產生會取代自己的舊碼），10 分鐘、用一次就失效；連錯 5 次全部作廢並鎖 15 分鐘
   async pair(req, path) {
     const H = { headers: { 'Cache-Control': 'no-store' } }, now = Date.now(), b = await req.json();
-    const p = (await this.ctx.storage.get('pair')) || { h: '', exp: 0, bad: 0, lock: 0 };
+    const p = (await this.ctx.storage.get('pairs')) || { codes: {}, bad: 0, lock: 0 };
+    for (const [k, v] of Object.entries(p.codes)) if (!(v.exp > now)) delete p.codes[k];
     if (p.lock > now) return Response.json({ error: 'locked', until: p.lock }, { status: 429, ...H });
     if (path === '/pair/new') {
-      await this.ctx.storage.put('pair', { h: String(b.h || ''), exp: Number(b.exp) || 0, bad: 0, lock: 0 });
+      const u = String(b.u || ''), h = String(b.h || '');
+      if (!u || !h) return Response.json({ error: 'bad' }, { status: 400, ...H });
+      for (const [k, v] of Object.entries(p.codes)) if (v.u === u) delete p.codes[k];
+      if (Object.keys(p.codes).length >= 40) return Response.json({ error: 'busy' }, { status: 429, ...H });
+      p.codes[h] = { u, exp: Number(b.exp) || 0 };
+      await this.ctx.storage.put('pairs', { codes: p.codes, bad: p.bad || 0, lock: 0 });
       return Response.json({ ok: true }, H);
     }
-    if (p.h && p.exp > now && b.h === p.h) {
-      await this.ctx.storage.put('pair', { h: '', exp: 0, bad: 0, lock: 0 });
-      return Response.json({ ok: true }, H);
+    const hit = p.codes[String(b.h || '')];
+    if (hit && hit.exp > now) {
+      delete p.codes[String(b.h)];
+      await this.ctx.storage.put('pairs', { codes: p.codes, bad: 0, lock: 0 });
+      return Response.json({ ok: true, u: hit.u }, H);
     }
     const bad = (p.bad || 0) + 1;
-    if (bad >= 5) { const lock = now + 15 * 60e3; await this.ctx.storage.put('pair', { h: '', exp: 0, bad: 0, lock }); return Response.json({ error: 'locked', until: lock }, { status: 429, ...H }); }
-    await this.ctx.storage.put('pair', { ...p, bad });
+    if (bad >= 5) { const lock = now + 15 * 60e3; await this.ctx.storage.put('pairs', { codes: {}, bad: 0, lock }); return Response.json({ error: 'locked', until: lock }, { status: 429, ...H }); }
+    await this.ctx.storage.put('pairs', { codes: p.codes, bad, lock: 0 });
     return Response.json({ error: 'bad', left: 5 - bad }, { status: 403, ...H });
+  }
+  // 同事名單：pending 等待核准／ok 已核准（只能看）／denied 已拒絕／removed 已移除。
+  // 申請上限：名單最多 30 人；每 24 小時最多 10 筆新申請（防止陌生人灌爆）
+  async acl(req, op) {
+    const H = { headers: { 'Cache-Control': 'no-store' } }, now = Date.now(), b = await req.json().catch(() => ({}));
+    const A = (await this.ctx.storage.get('acl')) || { m: {}, day: 0, n: 0 };
+    const u = String(b.u || '');
+    if (op === 'get') { const m = A.m[u]; return Response.json(m ? { st: m.st } : {}, H); }
+    if (op === 'list') return Response.json({ items: Object.entries(A.m).map(([id, m]) => ({ u: id, ...m })).sort((x, y) => (y.at || 0) - (x.at || 0)) }, H);
+    if (op === 'apply') {
+      if (!/^U[0-9a-f]{32}$/.test(u)) return Response.json({ error: 'bad' }, { status: 400, ...H });
+      const m = A.m[u];
+      if (m) { if (m.st === 'pending') { m.name = String(b.name || m.name || '').slice(0, 40); m.pic = String(b.pic || m.pic || '').slice(0, 300); await this.ctx.storage.put('acl', A); } return Response.json({ st: m.st }, H); }
+      if (Object.keys(A.m).length >= 30) return Response.json({ error: 'full' }, { status: 429, ...H });
+      if (now - (A.day || 0) > 864e5) { A.day = now; A.n = 0; }
+      if ((A.n || 0) >= 10) return Response.json({ error: 'busy' }, { status: 429, ...H });
+      A.n = (A.n || 0) + 1;
+      A.m[u] = { st: 'pending', name: String(b.name || '').slice(0, 40), pic: String(b.pic || '').slice(0, 300), at: now, upd: now };
+      await this.ctx.storage.put('acl', A);
+      return Response.json({ st: 'pending' }, H);
+    }
+    if (op === 'set') {
+      const m = A.m[u], act = String(b.act || '');
+      if (!m) return Response.json({ error: 'not_found' }, { status: 404, ...H });
+      if (act === 'forget') delete A.m[u];
+      else if (act === 'ok') { m.st = 'ok'; m.upd = now; }
+      else if (act === 'deny') { m.st = 'denied'; m.upd = now; }
+      else if (act === 'remove') { m.st = 'removed'; m.upd = now; }
+      else return Response.json({ error: 'bad' }, { status: 400, ...H });
+      await this.ctx.storage.put('acl', A);
+      return Response.json({ ok: true, st: act === 'forget' ? '' : m.st }, H);
+    }
+    return Response.json({ error: 'bad' }, { status: 400, ...H });
   }
 }
 
@@ -351,16 +479,19 @@ export default {
     if (p === '/logout') return redirect('/', ['hss=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax']);
     if (p === '/health') return new Response(JSON.stringify({ ok: true, line: true, owner: !!allowed(env), content: !!(ENC && ENC.c), key: !!env.CONTENT_PRIV, notion: !!(env.NOTION_TOKEN && env.NOTION_DB_ID) }), { headers: { 'Content-Type': 'application/json', ...SEC } });
     const s = await unsign(env.SESSION_KEY, cookie(req, 'hss'));
-    const isOwner = !!(s && allowed(env) && s.u === allowed(env));
-    if (p === '/api/state') return stateApi(req, env, isOwner);
-    if (p === '/api/log') return logApi(req, env, isOwner);
-    if (p === '/api/pair') return pairNew(req, env, isOwner);
+    const role = await roleOf(env, s);
+    if (p === '/api/state') return stateApi(req, env, role);
+    if (p === '/api/log') return logApi(req, env, role);
+    if (p === '/api/pair') return pairNew(req, env, role);
+    if (p === '/api/team') return teamApi(req, env, role);
     if (p !== '/' && p !== '/index.html') return redirect('/');
-    if (isOwner) {
+    if (role.r === 'owner' || role.r === 'viewer') {
       let page = null;
       try { page = await getPage(env); } catch (e) { console.log('decrypt error', e && e.message); }
-      return page ? html(withPairUi(page)) : html(shell('戰情室', '<h1>戰情室</h1><p>內容還沒準備好，請稍後再試</p>'), 503);
+      return page ? html(withPairUi(page, role.r)) : html(shell('戰情室', '<h1>戰情室</h1><p>內容還沒準備好，請稍後再試</p>'), 503);
     }
+    if (role.r === 'pending') return pendingPage();
+    if (role.r === 'denied') return deniedPage();
     return loginPage();
   },
 };
