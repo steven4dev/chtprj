@@ -46,13 +46,13 @@ function shell(title, inner) {
   return `<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${esc(title)}</title>
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif}
 .c{background:#1e293b;padding:28px 24px;border-radius:14px;width:min(340px,88vw);box-shadow:0 10px 30px #0006;text-align:center}
-h1{font-size:19px;margin:0 0 14px}p{color:#cbd5e1;line-height:1.6;font-size:15px}
+h1{font-size:19px;margin:0 0 16px}p{color:#cbd5e1;line-height:1.6;font-size:15px;margin:0 0 12px}
 .m{margin:0 0 6px;padding:10px 12px;border-radius:9px;background:#7f1d1d;color:#fecaca;font-weight:600}
-a.b{display:block;margin-top:16px;padding:13px;border-radius:9px;background:#06C755;color:#fff;font-size:16px;font-weight:600;text-decoration:none}
+a.b{display:block;margin-top:20px;padding:14px;border-radius:9px;background:#06C755;color:#fff;font-size:16px;font-weight:600;text-decoration:none}
 a.b:hover{background:linear-gradient(rgba(0,0,0,.1),rgba(0,0,0,.1)),#06C755}a.b:active{background:linear-gradient(rgba(0,0,0,.3),rgba(0,0,0,.3)),#06C755}
-.pr{margin-top:22px;padding-top:18px;border-top:1px solid #334155}.pr .s{font-size:13.5px;color:#94a3b8;margin:0 0 10px}
+.pr{margin-top:24px;padding-top:20px;border-top:1px solid #334155}.pr .s{font-size:13.5px;line-height:1.6;color:#94a3b8;margin:0 0 12px}
 .pr input{box-sizing:border-box;width:100%;height:48px;border:1px solid #475569;border-radius:9px;background:#0f172a;color:#fff;font-size:22px;letter-spacing:.25em;text-align:center}
-.pr button{width:100%;margin-top:10px;min-height:46px;border:0;border-radius:9px;background:#2563eb;color:#fff;font-size:16px;font-weight:600;cursor:pointer}
+.pr button{width:100%;margin-top:12px;min-height:46px;border:0;border-radius:9px;background:#2563eb;color:#fff;font-size:16px;font-weight:600;cursor:pointer}
 code{display:block;margin:12px 0;padding:10px;background:#0f172a;border-radius:8px;font-size:14px;word-break:break-all;user-select:all;color:#fff}</style></head>
 <body><div class="c">${inner}</div></body></html>`;
 }
@@ -165,9 +165,9 @@ async function pairRedeem(req, env, url) {
 }
 // 每次回傳戰情室頁面時，加上「電腦配對碼」與「登出這台裝置」（不改封存的內容）
 const PAIR_UI = `<style>#pair-dlg{border:0;border-radius:16px;padding:0;width:min(360px,92vw);background:var(--surface,#fff);color:var(--text,#111);box-shadow:0 20px 60px rgba(0,0,0,.35)}#pair-dlg::backdrop{background:rgba(0,0,0,.45)}
-#pair-dlg .pb{padding:22px 20px 18px;text-align:center}#pair-dlg h3{margin:0 0 6px;font-size:18px}#pair-dlg p{margin:6px 0;font-size:14px;line-height:1.6;color:var(--text-2,#555)}
+#pair-dlg .pb{padding:24px 20px 16px;text-align:center}#pair-dlg h3{margin:0 0 6px;font-size:18px}#pair-dlg p{margin:8px 0;font-size:14px;line-height:1.6;color:var(--text-2,#555)}
 #pair-code{margin:14px 0 6px;font:700 34px/1.2 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.12em;color:var(--text,#111)}
-#pair-dlg .pf{display:flex;gap:8px;padding:0 20px 18px}#pair-dlg .pf button{flex:1;min-height:44px;border-radius:10px;border:1px solid var(--border-strong,#ccc);background:var(--surface,#fff);color:var(--text,#111);font-weight:600;font-size:15px;font-family:inherit;cursor:pointer}
+#pair-dlg .pf{display:flex;gap:12px;padding:4px 20px 20px}#pair-dlg .pf button{flex:1;min-height:44px;border-radius:10px;border:1px solid var(--border-strong,#ccc);background:var(--surface,#fff);color:var(--text,#111);font-weight:600;font-size:15px;font-family:inherit;cursor:pointer}
 #pair-dlg .pf .pri{background:var(--primary,#1d4ed8);border-color:var(--primary,#1d4ed8);color:var(--on-primary,#fff)}</style>
 <dialog id="pair-dlg" aria-labelledby="pair-t"><div class="pb"><h3 id="pair-t">電腦配對碼</h3><p>在不能用 LINE 的電腦打開戰情室，在登入頁下方輸入：</p><div id="pair-code" aria-live="polite">—</div><p id="pair-m"></p></div>
 <div class="pf"><button type="button" id="pair-again">重新產生</button><button type="button" class="pri" id="pair-x">完成</button></div></dialog>
@@ -246,7 +246,7 @@ try{
 try{renderHome();}catch(e){}
 })();</script>`;
 // 同事（只能看）：伺服器已擋下所有寫入；這段只讓畫面清楚標示「僅供檢視」、關掉編輯，並且不把本人的進度存進同事裝置。
-const VIEWER_UI = `<style>#hs-ro{position:sticky;top:0;z-index:60;margin:0;padding:10px 16px;background:#fff4e5;color:#7a4300;border-bottom:1px solid #f0c27b;font-size:14px;font-weight:600;text-align:center}
+const VIEWER_UI = `<style>#hs-ro{position:sticky;top:0;z-index:60;margin:0;padding:12px 16px;background:#fff4e5;color:#7a4300;border-bottom:1px solid #f0c27b;font-size:14px;font-weight:600;text-align:center}
 html[data-theme=dark] #hs-ro{background:#3a2a10;color:#ffd79a;border-color:#6b4d1f}
 body.hs-ro [data-act="slog-open"],body.hs-ro [data-act="backup"],body.hs-ro [data-act="restore"],body.hs-ro [data-act="reset"],body.hs-ro [data-act="csv"]{display:none!important}</style>
 <script>(()=>{window.__HS_VIEWER=1;document.body.classList.add('hs-ro');
@@ -265,11 +265,11 @@ window.pull=async function(){try{const r=await fetch('/api/state',{credentials:'
 window.pull();})();</script>`;
 // 本人才有：選單多一個「同事（只能看）」，可核准、拒絕、移除申請的人
 const TEAM_UI = `<style>#team-dlg{border:0;border-radius:16px;padding:0;width:min(420px,94vw);max-height:86vh;background:var(--surface,#fff);color:var(--text,#111);box-shadow:0 20px 60px rgba(0,0,0,.35)}#team-dlg::backdrop{background:rgba(0,0,0,.45)}
-#team-dlg .tb{padding:18px 18px 8px;overflow:auto;max-height:70vh}#team-dlg h3{margin:0 0 4px;font-size:18px}#team-dlg h4{margin:14px 0 4px;font-size:14px;color:var(--text-2,#555)}#team-dlg p{margin:4px 0;font-size:13.5px;line-height:1.6;color:var(--text-2,#555)}
-.tm{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--border,#ddd)}.tm img,.tm .av{width:40px;height:40px;border-radius:50%;flex:none;background:var(--surface-2,#eee);object-fit:cover}.tm .nm{flex:1;min-width:0}.tm .nm b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tm .nm span{font-size:12.5px;color:var(--text-3,#777)}
+#team-dlg .tb{padding:20px 20px 12px;overflow:auto;max-height:70vh}#team-dlg h3{margin:0 0 8px;font-size:18px}#team-dlg h4{margin:20px 0 4px;font-size:14px;color:var(--text-2,#555)}#team-dlg p{margin:4px 0 8px;font-size:13.5px;line-height:1.6;color:var(--text-2,#555)}
+.tm{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 0;border-top:1px solid var(--border,#ddd)}.tm img,.tm .av{width:40px;height:40px;border-radius:50%;flex:none;background:var(--surface-2,#eee);object-fit:cover}.tm .nm{flex:1 1 140px;min-width:0}.tm .nm b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tm .nm span{font-size:12.5px;color:var(--text-3,#777)}
 .tm button,#team-dlg .tf button{min-height:44px;padding:0 12px;border-radius:10px;border:1px solid var(--border-strong,#ccc);background:var(--surface,#fff);color:var(--text,#111);font-weight:600;font-size:14px;font-family:inherit;cursor:pointer}
 .tm button.ok{background:#06C755;border-color:#06C755;color:#fff}.tm button.warn{color:var(--red,#c00)}.tm button.armed{background:var(--red,#c00);border-color:var(--red,#c00);color:#fff}
-#team-dlg .tf{display:flex;justify-content:flex-end;padding:10px 18px 16px}</style>
+#team-dlg .tf{display:flex;justify-content:flex-end;padding:12px 20px 20px;border-top:1px solid var(--border,#ddd)}</style>
 <dialog id="team-dlg" aria-labelledby="team-t"><div class="tb"><h3 id="team-t">同事（只能看）</h3><p>同事用自己的 LINE 登入後會出現在這裡。核准後只能看你的進度和日誌，不能修改；移除後，他下次開啟或重新整理就進不來（已看過的內容收不回）。</p><div id="team-list"><p>讀取中…</p></div></div><div class="tf"><button type="button" id="team-x">完成</button></div></dialog>
 <script>(()=>{const d=document.getElementById('team-dlg'),L=document.getElementById('team-list');
 const E=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
