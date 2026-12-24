@@ -161,7 +161,7 @@ function init(){['lgLoad','lgPatch','lgSend','pull'].forEach(wrap);sync();
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else setTimeout(init,0);})();</script>`;
 // 例行事項精簡（v261224.02）：每天只留施工日誌；職安巡檢、出工名冊改在日誌表單勾選並存進 Notion；週到月的事到期或還沒開始記錄才出現；其餘收合（紀錄都保留）。
 const MGRLITE_UI = `<script>(()=>{
-/* 例行事項精簡（v261224.02）：每天只留施工日誌；職安巡檢、出工名冊改在日誌表單勾選；週到月的事到期才出現；其餘收合 */
+if(window.__HS_NATIVE_MGR)return;/* 例行事項精簡（v261224.02）：每天只留施工日誌；職安巡檢、出工名冊改在日誌表單勾選；週到月的事到期才出現；其餘收合 */
 if(typeof MGR==='undefined'||typeof state==='undefined'||!Array.isArray(MGR))return;
 var MERGED={m02:1,m03:1};
 MGR.forEach(function(x){if(MERGED[x.id]){x.every=0;x.merged=1;}});
@@ -228,10 +228,10 @@ async function stateApi(req, env, isOwner) {
 
 // 施工日誌：網頁填寫 → 由伺服器寫進 Notion「施工日誌」資料庫（只有登入的本人能送）
 const NOTION_V = '2022-06-28';
-const SEL = { wam: ['晴', '陰', '雨', '颱風', '其他'], wpm: ['晴', '陰', '雨', '颱風', '其他'], tech: ['有', '無'], brief: ['有', '無'], newbie: ['有', '無', '無新進勞工'], ppe: ['有', '無'], patrol: ['已巡檢', '未巡檢'], roster: ['已核對', '未核對'] };
+const SEL = { wam: ['晴', '陰', '雨', '颱風', '其他'], wpm: ['晴', '陰', '雨', '颱風', '其他'], tech: ['有', '無'], brief: ['有', '無'], newbie: ['有', '無', '無新進勞工'], ppe: ['有', '無'], patrol: ['已巡檢', '未巡檢'], roster: ['已核對', '未核對'], qc: ['未整理', '已整理待提報', '已提報工程司'] };
 const TXT = { items: '一 施工項目及數量', mat: '二 材料使用', crew: '三 人員及機具', safety: '五 其他職安衛及行政事項', test: '六 施工取樣試驗', notify: '七 通知協力廠商事項', note: '八 重要事項記錄' };
 const NUM = { elapsed: '累計工期(天)', remain: '剩餘工期(天)', ext: '展延天數', plan: '預定進度%', act: '實際進度%' };
-const SELNAME = { wam: '天氣上午', wpm: '天氣下午', tech: '四 技術士', brief: '勤前教育(含危害告知)', newbie: '新進勞工勞保及教育訓練', ppe: '個人防護具檢查', patrol: '職安巡檢', roster: '出工名冊與證照核對' };
+const SELNAME = { wam: '天氣上午', wpm: '天氣下午', tech: '四 技術士', brief: '勤前教育(含危害告知)', newbie: '新進勞工勞保及教育訓練', ppe: '個人防護具檢查', patrol: '職安巡檢', roster: '出工名冊與證照核對', qc: '品管自主檢查紀錄' };
 const rt = (v) => { const out = []; const t = String(v || '').slice(0, 6000); for (let i = 0; i < t.length; i += 1900) out.push({ type: 'text', text: { content: t.slice(i, i + 1900) } }); return out; };
 async function notion(env, path, body, method = 'POST') {
   const r = await fetch('https://api.notion.com/v1/' + path, { method, headers: { Authorization: 'Bearer ' + env.NOTION_TOKEN, 'Notion-Version': NOTION_V, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -298,10 +298,10 @@ async function logApi(req, env, isOwner) {
   for (const [k, n] of Object.entries(TXT)) if (typeof b[k] === 'string' && b[k].trim()) props[n] = { rich_text: rt(b[k].trim()) };
   for (const [k, n] of Object.entries(NUM)) { const v = Number(b[k]); if (b[k] !== '' && b[k] != null && Number.isFinite(v)) props[n] = { number: v }; }
   let r = await notion(env, 'pages', { parent: { database_id: env.NOTION_DB_ID }, properties: props });
-  if (!r.ok && r.status === 400 && r.j && r.j.code === 'validation_error' && (props[SELNAME.patrol] || props[SELNAME.roster])) {
+  if (!r.ok && r.status === 400 && r.j && r.j.code === 'validation_error' && (props[SELNAME.patrol] || props[SELNAME.roster] || props[SELNAME.qc])) {
     // 資料庫還沒有「職安巡檢」「出工名冊與證照核對」欄位時，補上後再送一次
     const add = {};
-    for (const k of ['patrol', 'roster']) add[SELNAME[k]] = { select: { options: SEL[k].map((name) => ({ name })) } };
+    for (const k of ['patrol', 'roster', 'qc']) add[SELNAME[k]] = { select: { options: SEL[k].map((name) => ({ name })) } };
     const u = await notion(env, 'databases/' + env.NOTION_DB_ID, { properties: add }, 'PATCH');
     if (u.ok) r = await notion(env, 'pages', { parent: { database_id: env.NOTION_DB_ID }, properties: props });
   }
