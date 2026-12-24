@@ -159,7 +159,55 @@ function init(){['lgLoad','lgPatch','lgSend','pull'].forEach(wrap);sync();
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&Date.now()-t0>60e3)sync();});
   document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-act="mgr"][data-id="m01"]');if(!b)return;const o=document.querySelector('[data-act="slog-open"]');if(!o)return;e.preventDefault();e.stopPropagation();o.click();},true);}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else setTimeout(init,0);})();</script>`;
-const withPairUi = (page) => { const add = PAIR_UI + LOGSYNC_UI; return page.includes('</body>') ? page.replace(/<\/body>(?![\s\S]*<\/body>)/, add + '</body>') : page + add; };
+// 例行事項精簡（v261224.02）：每天只留施工日誌；職安巡檢、出工名冊改在日誌表單勾選並存進 Notion；週到月的事到期或還沒開始記錄才出現；其餘收合（紀錄都保留）。
+const MGRLITE_UI = `<script>(()=>{
+/* 例行事項精簡（v261224.02）：每天只留施工日誌；職安巡檢、出工名冊改在日誌表單勾選；週到月的事到期才出現；其餘收合 */
+if(typeof MGR==='undefined'||typeof state==='undefined'||!Array.isArray(MGR))return;
+var MERGED={m02:1,m03:1};
+MGR.forEach(function(x){if(MERGED[x.id]){x.every=0;x.merged=1;}});
+var openX={};
+function row(x){var i=mgrInfo(x),btn;
+  if(x.id==='m01'){btn='<button type="button" class="btn'+(i.todayDone?' done':'')+'" data-act="slog-open" aria-label="填報施工日誌">'+(i.todayDone?ic('check','sm')+'已填':'填日誌')+'</button>';}
+  else{btn='<button type="button" class="btn'+(i.todayDone?' done':'')+'" data-act="mgr" data-id="'+x.id+'" aria-pressed="'+i.todayDone+'" aria-label="'+esc(x.t)+'：'+(i.todayDone?'取消今天的紀錄':x.every?'今天做了':'記一筆')+'">'+(i.todayDone?ic('check','sm')+'已記':x.every?'今天做了':'記一筆')+'</button>';}
+  var s=x.s;if(x.id==='m01')s=s+'；職安巡檢、出工名冊與證照核對也在表單裡勾選';
+  return '<div class="mrow"><span class="mt"><b>'+esc(x.t)+'</b><span>'+esc(s)+'</span>'+(typeof capsSm==='function'?capsSm(x.c):'')+'</span>'+pill(i.c,i.t)+btn+'</div>';}
+function box(key,title,xs){if(!xs.length)return '';
+  return '<details class="mgrx" data-mgrx="'+key+'"'+(openX[key]?' open':'')+'><summary><span>'+esc(title)+'</span><span class="n">'+xs.length+' 項</span>'+ic('chev','chev')+'</summary>'+xs.map(row).join('')+'</details>';}
+window.renderMgr=function(){
+  var live=MGR.filter(function(x){return !x.merged;});
+  var lateN=live.filter(function(x){return mgrInfo(x).late;}).length;
+  var n=document.getElementById('mgr-n'),L=document.getElementById('mgr-list');if(!L)return;
+  if(n){n.textContent=lateN?'逾期 '+lateN+' 項':'';n.style.color=lateN?'var(--red)':'';}
+  var daily=live.filter(function(x){return x.every===1;});
+  var per=live.filter(function(x){return x.every>1;});
+  var show=per.filter(function(x){var i=mgrInfo(x);return !state.mgr[x.id].last||i.c==='red'||i.c==='amber'||i.todayDone;});
+  var rest=per.filter(function(x){return show.indexOf(x)<0;});
+  var occ=live.filter(function(x){return x.every===0;});
+  var h='<h4>每天</h4>'+daily.map(row).join('');
+  if(show.length)h+='<h4>到期或還沒開始記錄</h4>'+show.map(row).join('');
+  h+=box('rest','每週到每月（還沒到期）',rest)+box('occ','遇到狀況時',occ);
+  L.innerHTML=h;};
+document.addEventListener('toggle',function(e){var d=e.target;if(d&&d.dataset&&d.dataset.mgrx)openX[d.dataset.mgrx]=d.open;},true);
+var st=document.createElement('style');
+st.textContent='.mgrx{border-top:1px solid var(--border);margin-top:6px}.mgrx>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;min-height:48px;font-size:14px;font-weight:700;color:var(--text-2)}.mgrx>summary::-webkit-details-marker{display:none}.mgrx>summary .n{font-weight:500;color:var(--text-3);font-size:13px}.mgrx>summary .chev{margin-left:auto;color:var(--text-3);transition:transform .2s}.mgrx[open]>summary .chev{transform:rotate(180deg);color:var(--primary)}.mgrx>.mrow:first-of-type{border-top:0}';
+document.head.appendChild(st);
+var p=document.querySelector('#mgr > p.small');if(p)p.textContent='每天只要填施工日誌，職安巡檢和出工名冊在日誌表單裡勾選。每週到每月的事，到期或還沒開始記錄才會出現在這裡，做完按「今天做了」；其餘收在下面，點開可查看或記錄。';
+/* CSV：併入日誌的兩項標明，不再當成例行事項 */
+if(typeof csvText==='function'){var oc=csvText;window.csvText=function(){var t=oc.apply(this,arguments);
+  MGR.forEach(function(x){if(!x.merged)return;t=t.split('"工地主任例行","'+x.id+'","'+x.t+'","遇到狀況時"').join('"工地主任例行","'+x.id+'","'+x.t+'","已併入施工日誌表單"');});return t;};}
+/* 施工日誌表單：加兩項勾選（不預設，由你自己選），隨日誌存進 Notion，日誌明細也看得到 */
+try{
+  if(typeof LG_SEL!=='undefined'&&Array.isArray(LG_SEL)){['patrol','roster'].forEach(function(k){if(LG_SEL.indexOf(k)<0)LG_SEL.push(k);});}
+  if(typeof LV_SEL!=='undefined'&&Array.isArray(LV_SEL)&&!LV_SEL.some(function(g){return g[0]==='工地主任每日檢查';}))LV_SEL.push(['工地主任每日檢查',[['職安巡檢','職安巡檢'],['核對出工名冊與人員證照','出工名冊與證照核對']]]);
+  var ppe=document.querySelector('#slog-dlg [data-act="lgsel"][data-f="ppe"]'),card=ppe&&ppe.closest('.lg-card');
+  if(card&&!document.querySelector('#slog-dlg [data-f="patrol"]')){
+    var seg=function(f,lab,a,b){return '<div class="lg-row st"><span class="lbl">'+lab+'</span><div class="seg" role="group" aria-label="'+lab+'"><button type="button" class="o" data-act="lgsel" data-f="'+f+'" data-v="'+a+'" aria-pressed="false">'+a+'</button><button type="button" class="o" data-act="lgsel" data-f="'+f+'" data-v="'+b+'" aria-pressed="false">'+b+'</button></div></div>';};
+    card.insertAdjacentHTML('afterend','<p class="lg-gh">工地主任每日檢查</p><div class="lg-card">'+seg('patrol','職安巡檢（高處、開口、局限空間、動火、臨時用電）','已巡檢','未巡檢')+seg('roster','核對出工名冊與人員證照','已核對','未核對')+'</div><p class="lg-gf">不預設，請依當天實際狀況勾選；會跟著日誌存進 Notion。</p>');
+    if(typeof lgPaintSel==='function')lgPaintSel();}
+}catch(e){}
+try{renderHome();}catch(e){}
+})();</script>`;
+const withPairUi = (page) => { const add = PAIR_UI + LOGSYNC_UI + MGRLITE_UI; return page.includes('</body>') ? page.replace(/<\/body>(?![\s\S]*<\/body>)/, add + '</body>') : page + add; };
 
 // 進度雲端同步：只有登入的本人能讀寫；一個帳號只有一份快照，存在 Durable Object（Vault）
 const MAX_STATE = 1024 * 1024;
@@ -180,10 +228,10 @@ async function stateApi(req, env, isOwner) {
 
 // 施工日誌：網頁填寫 → 由伺服器寫進 Notion「施工日誌」資料庫（只有登入的本人能送）
 const NOTION_V = '2022-06-28';
-const SEL = { wam: ['晴', '陰', '雨', '颱風', '其他'], wpm: ['晴', '陰', '雨', '颱風', '其他'], tech: ['有', '無'], brief: ['有', '無'], newbie: ['有', '無', '無新進勞工'], ppe: ['有', '無'] };
+const SEL = { wam: ['晴', '陰', '雨', '颱風', '其他'], wpm: ['晴', '陰', '雨', '颱風', '其他'], tech: ['有', '無'], brief: ['有', '無'], newbie: ['有', '無', '無新進勞工'], ppe: ['有', '無'], patrol: ['已巡檢', '未巡檢'], roster: ['已核對', '未核對'] };
 const TXT = { items: '一 施工項目及數量', mat: '二 材料使用', crew: '三 人員及機具', safety: '五 其他職安衛及行政事項', test: '六 施工取樣試驗', notify: '七 通知協力廠商事項', note: '八 重要事項記錄' };
 const NUM = { elapsed: '累計工期(天)', remain: '剩餘工期(天)', ext: '展延天數', plan: '預定進度%', act: '實際進度%' };
-const SELNAME = { wam: '天氣上午', wpm: '天氣下午', tech: '四 技術士', brief: '勤前教育(含危害告知)', newbie: '新進勞工勞保及教育訓練', ppe: '個人防護具檢查' };
+const SELNAME = { wam: '天氣上午', wpm: '天氣下午', tech: '四 技術士', brief: '勤前教育(含危害告知)', newbie: '新進勞工勞保及教育訓練', ppe: '個人防護具檢查', patrol: '職安巡檢', roster: '出工名冊與證照核對' };
 const rt = (v) => { const out = []; const t = String(v || '').slice(0, 6000); for (let i = 0; i < t.length; i += 1900) out.push({ type: 'text', text: { content: t.slice(i, i + 1900) } }); return out; };
 async function notion(env, path, body, method = 'POST') {
   const r = await fetch('https://api.notion.com/v1/' + path, { method, headers: { Authorization: 'Bearer ' + env.NOTION_TOKEN, 'Notion-Version': NOTION_V, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -249,7 +297,14 @@ async function logApi(req, env, isOwner) {
   for (const [k, n] of Object.entries(SELNAME)) if (SEL[k].includes(b[k])) props[n] = { select: { name: b[k] } };
   for (const [k, n] of Object.entries(TXT)) if (typeof b[k] === 'string' && b[k].trim()) props[n] = { rich_text: rt(b[k].trim()) };
   for (const [k, n] of Object.entries(NUM)) { const v = Number(b[k]); if (b[k] !== '' && b[k] != null && Number.isFinite(v)) props[n] = { number: v }; }
-  const r = await notion(env, 'pages', { parent: { database_id: env.NOTION_DB_ID }, properties: props });
+  let r = await notion(env, 'pages', { parent: { database_id: env.NOTION_DB_ID }, properties: props });
+  if (!r.ok && r.status === 400 && r.j && r.j.code === 'validation_error' && (props[SELNAME.patrol] || props[SELNAME.roster])) {
+    // 資料庫還沒有「職安巡檢」「出工名冊與證照核對」欄位時，補上後再送一次
+    const add = {};
+    for (const k of ['patrol', 'roster']) add[SELNAME[k]] = { select: { options: SEL[k].map((name) => ({ name })) } };
+    const u = await notion(env, 'databases/' + env.NOTION_DB_ID, { properties: add }, 'PATCH');
+    if (u.ok) r = await notion(env, 'pages', { parent: { database_id: env.NOTION_DB_ID }, properties: props });
+  }
   if (!r.ok) return J({ error: 'notion', status: r.status, code: r.j && r.j.code, msg: r.j && r.j.message }, 502);
   return J({ ok: true, url: r.j.url });
 }
