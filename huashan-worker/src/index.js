@@ -145,7 +145,21 @@ const a=mk('電腦配對碼（不能用 LINE 的電腦）',open),o=mk('登出這
 if(pop){const hr=pop.querySelector('hr');if(hr){pop.insertBefore(a,hr);pop.insertBefore(o,hr);}else{pop.appendChild(a);pop.appendChild(o);}}
 else{const f=document.querySelector('footer')||document.body;const w=document.createElement('div');w.style.cssText='display:flex;gap:8px;justify-content:center;padding:12px';a.className=o.className='btn';w.append(a,o);f.appendChild(w);}}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',add);else add();})();</script>`;
-const withPairUi = (page) => page.includes('</body>') ? page.replace(/<\/body>(?![\s\S]*<\/body>)/, PAIR_UI + '</body>') : page + PAIR_UI;
+// 「填報施工日誌」（例行事項 m01）改以 Notion 實際存在的日誌日期為準：開頁、送出、撤銷、復原、回到畫面時都對一次。
+// 讀不到 Notion 時不改，避免誤判成沒有日誌。
+const LOGSYNC_UI = `<script>(()=>{let busy=false,t0=0;
+async function sync(){if(busy)return;busy=true;try{
+  if(typeof state==='undefined'||!state||!state.mgr||!state.mgr.m01)return;
+  const r=await fetch('/api/log?latest=1',{credentials:'same-origin',cache:'no-store'});if(!r.ok)return;const j=await r.json();if(!j||!Array.isArray(j.dates))return;
+  const m=state.mgr.m01,last=j.dates[0]||'',prev=j.dates[1]||'';
+  if(m.last!==last||m.prev!==prev){m.last=last;m.prev=prev;try{if(typeof save==='function')save();}catch(e){}try{if(typeof renderHome==='function')renderHome();else if(typeof renderMgr==='function')renderMgr();}catch(e){}}
+  t0=Date.now();}catch(e){}finally{busy=false;}}
+function wrap(n){try{const f=window[n];if(typeof f!=='function'||f.__ls)return;const g=async function(){try{return await f.apply(this,arguments);}finally{setTimeout(sync,300);}};g.__ls=1;window[n]=g;}catch(e){}}
+function init(){['lgLoad','lgPatch','lgSend','pull'].forEach(wrap);sync();
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&Date.now()-t0>60e3)sync();});
+  document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('[data-act="mgr"][data-id="m01"]');if(!b)return;const o=document.querySelector('[data-act="slog-open"]');if(!o)return;e.preventDefault();e.stopPropagation();o.click();},true);}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else setTimeout(init,0);})();</script>`;
+const withPairUi = (page) => { const add = PAIR_UI + LOGSYNC_UI; return page.includes('</body>') ? page.replace(/<\/body>(?![\s\S]*<\/body>)/, add + '</body>') : page + add; };
 
 // 進度雲端同步：只有登入的本人能讀寫；一個帳號只有一份快照，存在 Durable Object（Vault）
 const MAX_STATE = 1024 * 1024;
@@ -182,6 +196,14 @@ async function logApi(req, env, isOwner) {
   if (!sameSite(req)) return J({ error: 'origin' }, 403);
   if (!env.NOTION_TOKEN || !env.NOTION_DB_ID) return J({ error: 'no_notion' }, 503);
   if (req.method === 'GET') {
+    // 最近有日誌的日期（Notion 裡實際存在、未撤銷的），給「填報施工日誌」例行事項用
+    if (new URL(req.url).searchParams.get('latest') !== null) {
+      const r = await notion(env, `databases/${env.NOTION_DB_ID}/query`, { page_size: 50, sorts: [{ property: '日期', direction: 'descending' }] });
+      if (!r.ok) return J({ error: 'notion', status: r.status, code: r.j && r.j.code }, 502);
+      const ds = [];
+      for (const x of r.j.results || []) { const d = x.properties && x.properties['日期'] && x.properties['日期'].date ? String(x.properties['日期'].date.start).slice(0, 10) : ''; if (/^\d{4}-\d\d-\d\d$/.test(d) && !ds.includes(d)) ds.push(d); if (ds.length >= 2) break; }
+      return J({ dates: ds });
+    }
     const one = new URL(req.url).searchParams.get('id');
     if (one !== null) {
       const id = String(one).replace(/-/g, '');
